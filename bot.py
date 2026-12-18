@@ -52,7 +52,7 @@ def generate_urdu_post_gemini(title, summary):
         f"Include an attention-grabbing Urdu headline at the top, 2-3 clear sentences of facts, "
         f"and 3-5 relevant hashtags at the bottom. Return ONLY the Urdu post text."
     )
-        payload = {"contents": [{"parts": [{"text": prompt}]}]}
+    payload = {"contents": [{"parts": [{"text": prompt}]}]}
     for attempt in range(2):
         resp = requests.post(url, json=payload, timeout=30)
         if resp.status_code != 503:
