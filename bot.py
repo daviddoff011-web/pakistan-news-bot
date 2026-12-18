@@ -44,7 +44,7 @@ def clean_html(raw_html):
 def generate_urdu_post_gemini(title, summary):
     if not GEMINI_API_KEY:
         raise ValueError("GEMINI_API_KEY is missing")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={GEMINI_API_KEY}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key={GEMINI_API_KEY}"
     prompt = (
         f"Write a short, engaging breaking news Facebook post in Urdu based on this Pakistan news:\n"
         f"Headline: {title}\n"
@@ -74,7 +74,7 @@ def generate_urdu_post_groq(title, summary):
         f"and 3-5 relevant hashtags at the bottom. Return ONLY the Urdu post text."
     )
     payload = {
-        "model": "llama-3.3-70b-versatile",
+        "model": "llama-3.1-8b-instant",
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.4,
     }
