@@ -196,7 +196,7 @@ def fetch_unposted_articles(history):
                 image_url = extract_entry_image(entry)
                 article_id = hashlib.md5((link or title).encode("utf-8")).hexdigest()
                 if article_id not in history and title:
-articles.append((article_id, title, summary, image_url))
+                articles.append((article_id, title, summary, image_url))
         except Exception as e:
             
             print(f"Error parsing feed {feed_url}: {e}")
