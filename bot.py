@@ -96,29 +96,63 @@ def generate_urdu_post(title, summary):
         return generate_urdu_post_groq(title, summary)
 
 
-def generate_image_cloudflare(title):
-    if not CF_ACCOUNT_ID or not CF_API_TOKEN:
+def generate_local_news_card(title, out_path="news_card.png"):
+    from PIL import Image, ImageDraw
+
+    w, h = 1200, 630
+    img = Image.new("RGB", (w, h), (15, 23, 42))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([0, 0, w, 90], fill=(185, 28, 28))
+    draw.text((40, 28), "DAILY PAKISTAN UPDATE", fill=(255, 255, 255))
+    draw.text((40, 180), title[:180], fill=(248, 250, 252))
+    img.save(out_path)
+    return out_path
+
+
+def generate_image_cloudflare(title, fallback_url=None):
+    cf_models = [
+        "@cf/black-forest-labs/flux-1-schnell",
+        "@cf/bytedance/sdxl-lightning",
+    ]
+    prompt = (
+        f"Realistic breaking news photojournalism illustration for: {title}. "
+        "Clean modern newsroom style, high quality, no text overlay"
+    )
+
+    if CF_ACCOUNT_ID and CF_API_TOKEN:
+        headers = {"Authorization": f"Bearer {CF_API_TOKEN}"}
+        for model in cf_models:
+            url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{model}"
+            try:
+                resp = requests.post(url, headers=headers, json={"prompt": prompt}, timeout=60)
+                print(f"Cloudflare ({model}) image response status: {resp.status_code}")
+                if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", ""):
+                    img_path = "news_image.png"
+                    with open(img_path, "wb") as f:
+                        f.write(resp.content)
+                    return img_path
+            except Exception as e:
+                print(f"Cloudflare image generation failed ({model}): {e}")
+    else:
         print("Cloudflare credentials missing; skipping image generation.")
-        return None
-    url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/@cf/stabilityai/stable-diffusion-xl-base-1.0"
-    headers = {"Authorization": f"Bearer {CF_API_TOKEN}"}
-    prompt = f"Realistic breaking news photojournalism illustration for: {title}. Clean modern newsroom style, high quality, no text overlay."
-    try:
-        resp = requests.post(url, headers=headers, json={"prompt": prompt}, timeout=60)
-        if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", ""):
-            img_path = "news_image.png"
-            with open(img_path, "wb") as f:
-                f.write(resp.content)
-            return img_path
-        print(f"Cloudflare image response status: {resp.status_code}")
-    except Exception as e:
-        print(f"Cloudflare image generation failed: {e}")
-    return None
+
+    if fallback_url:
+        try:
+            r = requests.get(fallback_url, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
+            if r.status_code == 200 and "image" in r.headers.get("Content-Type", ""):
+                img_path = "fallback_news.jpg"
+                with open(img_path, "wb") as f:
+                    f.write(r.content)
+                return img_path
+        except Exception as e:
+            print(f"Fallback image download failed: {e}")
+
+    return generate_local_news_card(title)
 
 
 def post_to_facebook(message, image_path=None):
     if image_path and os.path.exists(image_path):
-        url = f"https://graph.facebook.com/v21.0/{FB_PAGE_ID}/photos"
+        url = f"https://graph.facebook.com/v27.0/{FB_PAGE_ID}/photos"
         with open(image_path, "rb") as img:
             resp = requests.post(
                 url,
@@ -127,7 +161,7 @@ def post_to_facebook(message, image_path=None):
                 timeout=60,
             )
     else:
-        url = f"https://graph.facebook.com/v21.0/{FB_PAGE_ID}/feed"
+        url = f"https://graph.facebook.com/v27.0/{FB_PAGE_ID}/feed"
         resp = requests.post(
             url,
             data={"message": message, "access_token": FB_PAGE_ACCESS_TOKEN},
@@ -135,6 +169,19 @@ def post_to_facebook(message, image_path=None):
         )
     print(f"Facebook API status: {resp.status_code} | Response: {resp.text}")
     resp.raise_for_status()
+
+
+def extract_entry_image(entry):
+    for media in entry.get("media_content") or []:
+        if media.get("url"):
+            return media["url"]
+    for thumb in entry.get("media_thumbnail") or []:
+        if thumb.get("url"):
+            return thumb["url"]
+    for enc in entry.get("enclosures") or []:
+        if enc.get("href") and "image" in (enc.get("type") or "image"):
+            return enc["href"]
+    return None
 
 
 def fetch_unposted_articles(history):
@@ -146,10 +193,12 @@ def fetch_unposted_articles(history):
                 link = entry.get("link", "")
                 title = entry.get("title", "").strip()
                 summary = clean_html(entry.get("summary", ""))
+                image_url = extract_entry_image(entry)
                 article_id = hashlib.md5((link or title).encode("utf-8")).hexdigest()
                 if article_id not in history and title:
-                    articles.append((article_id, title, summary))
+                articles.append((article_id, title, summary, image_url))
         except Exception as e:
+            
             print(f"Error parsing feed {feed_url}: {e}")
     return articles
 
@@ -162,12 +211,12 @@ def main():
         return
 
     posted_count = 0
-    for article_id, title, summary in articles:
+    for article_id, title, summary, image_url in articles:
         if posted_count >= POSTS_PER_HOUR:
             break
         print(f"Processing: {title}")
         urdu_text = generate_urdu_post(title, summary)
-        img_path = generate_image_cloudflare(title)
+        img_path = generate_image_cloudflare(title, fallback_url=image_url)
         post_to_facebook(urdu_text, img_path)
 
         history.append(article_id)
