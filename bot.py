@@ -97,14 +97,35 @@ def generate_urdu_post(title, summary):
 
 
 def generate_local_news_card(title, out_path="news_card.png"):
-    from PIL import Image, ImageDraw
+    import textwrap
+    from PIL import Image, ImageDraw, ImageFont
 
     w, h = 1200, 630
     img = Image.new("RGB", (w, h), (15, 23, 42))
     draw = ImageDraw.Draw(img)
     draw.rectangle([0, 0, w, 90], fill=(185, 28, 28))
-    draw.text((40, 28), "DAILY PAKISTAN UPDATE", fill=(255, 255, 255))
-    draw.text((40, 180), title[:180], fill=(248, 250, 252))
+
+    font_paths = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ]
+    banner_font = body_font = ImageFont.load_default()
+    for path in font_paths:
+        try:
+            banner_font = ImageFont.truetype(path, 38)
+            body_font = ImageFont.truetype(path, 48)
+            break
+        except OSError:
+            continue
+
+    draw.text((40, 24), "DAILY PAKISTAN UPDATE", fill=(255, 255, 255), font=banner_font)
+
+    wrapped = textwrap.fill(title[:180].strip(), width=34)
+    bbox = draw.multiline_textbbox((0, 0), wrapped, font=body_font, spacing=16)
+    text_h = bbox[3] - bbox[1]
+    y = 90 + max(40, (h - 90 - text_h) // 2)
+
+    draw.multiline_text((60, y), wrapped, fill=(248, 250, 252), font=body_font, spacing=16)
     img.save(out_path)
     return out_path
 
