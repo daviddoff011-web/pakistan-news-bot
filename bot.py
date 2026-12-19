@@ -2,6 +2,7 @@ import os
 import json
 import time
 import hashlib
+import base64
 import requests
 import feedparser
 from bs4 import BeautifulSoup
@@ -147,11 +148,19 @@ def generate_image_cloudflare(title, fallback_url=None):
             try:
                 resp = requests.post(url, headers=headers, json={"prompt": prompt}, timeout=60)
                 print(f"Cloudflare ({model}) image response status: {resp.status_code}")
-                if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", ""):
+                                if resp.status_code == 200:
                     img_path = "news_image.png"
-                    with open(img_path, "wb") as f:
-                        f.write(resp.content)
-                    return img_path
+                    ctype = resp.headers.get("Content-Type", "")
+                    if "image" in ctype:
+                        with open(img_path, "wb") as f:
+                            f.write(resp.content)
+                        return img_path
+                    if "application/json" in ctype:
+                        b64 = resp.json().get("result", {}).get("image")
+                        if b64:
+                            with open(img_path, "wb") as f:
+                                f.write(base64.b64decode(b64))
+                            return img_path
             except Exception as e:
                 print(f"Cloudflare image generation failed ({model}): {e}")
     else:
