@@ -148,7 +148,7 @@ def generate_image_cloudflare(title, fallback_url=None):
             try:
                 resp = requests.post(url, headers=headers, json={"prompt": prompt}, timeout=60)
                 print(f"Cloudflare ({model}) image response status: {resp.status_code}")
-                    if resp.status_code == 200:
+                if resp.status_code == 200:
                     img_path = "news_image.png"
                     ctype = resp.headers.get("Content-Type", "")
                     if "image" in ctype:
