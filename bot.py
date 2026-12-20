@@ -6,6 +6,60 @@ import base64
 import requests
 import feedparser
 from bs4 import BeautifulSoup
+import re
+from io import BytesIO
+from urllib.parse import urljoin
+from PIL import Image, ImageDraw, ImageFont
+
+def get_original_article_image(entry, article_url):
+    """Tries to download the real photo from the RSS entry or the article's og:image tag."""
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    img_url = None
+
+    # 1. Check RSS entry media fields first
+    if getattr(entry, "media_content", None):
+        img_url = entry.media_content[0].get("url")
+    elif getattr(entry, "media_thumbnail", None):
+        img_url = entry.media_thumbnail[0].get("url")
+    elif getattr(entry, "enclosures", None):
+        for enc in entry.enclosures:
+            if enc.get("type", "").startswith("image/"):
+                img_url = enc.get("href") or enc.get("url")
+                break
+
+    # 2. Fallback: scrape og:image from the news article URL
+    if not img_url and article_url:
+        try:
+            r = requests.get(article_url, headers=headers, timeout=10)
+            if r.ok:
+                m = re.search(
+                    r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+                    r.text,
+                    re.I,
+                )
+                if not m:
+                    m = re.search(
+                        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+                        r.text,
+                        re.I,
+                    )
+                if m:
+                    img_url = urljoin(article_url, m.group(1))
+        except Exception as e:
+            print(f"og:image fetch failed: {e}")
+
+    # 3. Download and verify it's a valid image
+    if img_url:
+        try:
+            img_resp = requests.get(img_url, headers=headers, timeout=12)
+            if img_resp.ok:
+                img = Image.open(BytesIO(img_resp.content)).convert("RGB")
+                if img.width >= 300 and img.height >= 200:
+                    return img
+        except Exception as e:
+            print(f"Original image download failed: {e}")
+
+    return None
 
 # Load environment variables from GitHub Secrets
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
@@ -136,9 +190,11 @@ def generate_image_cloudflare(title, fallback_url=None):
         "@cf/black-forest-labs/flux-1-schnell",
         "@cf/bytedance/sdxl-lightning",
     ]
-    prompt = (
-        f"Realistic breaking news photojournalism illustration for: {title}. "
-        "Clean modern newsroom style, high quality, no text overlay"
+        prompt = (
+        f"Editorial photojournalism photograph for a news channel: {title}. "
+        "Shot on a 35mm DSLR camera, realistic lighting, real people, candid documentary style, "
+        "natural colors, sharp focus, authentic Pakistan news photography. "
+        "NO cartoon, NO anime, NO illustration, NO 3D render, NO painting, NO animated style, NO text or watermark."
     )
 
     if CF_ACCOUNT_ID and CF_API_TOKEN:
@@ -233,6 +289,60 @@ def fetch_unposted_articles(history):
     return articles
 
 
+def apply_news_overlay(img, headline_text, font_path="NotoNastaliqUrdu-Regular.ttf"):
+    """Formats the photo to 1200x675 and stamps a news-channel lower-third banner + headline."""
+    target_w, target_h = 1200, 675
+    img = img.convert("RGB")
+
+    # Resize/center-crop to 16:9 without stretching faces
+    src_ratio = img.width / img.height
+    dst_ratio = target_w / target_h
+    if src_ratio > dst_ratio:
+        new_w = int(img.height * dst_ratio)
+        left = (img.width - new_w) // 2
+        img = img.crop((left, 0, left + new_w, img.height))
+    else:
+        new_h = int(img.width / dst_ratio)
+        top = (img.height - new_h) // 2
+        img = img.crop((0, top, img.width, top + new_h))
+    img = img.resize((target_w, target_h), Image.LANCZOS)
+
+    overlay = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    # Dark lower-third gradient strip for readable text
+    banner_top = target_h - 190
+    for y in range(banner_top, target_h):
+        alpha = int(165 + 75 * ((y - banner_top) / 190))
+        draw.line([(0, y), (target_w, y)], fill=(10, 14, 18, alpha))
+
+    # Top-left breaking badge
+    draw.rectangle([(30, 26), (320, 70)], fill=(200, 20, 20, 240))
+    try:
+        badge_font = ImageFont.truetype("DejaVuSans-Bold.ttf", 22)
+    except Exception:
+        badge_font = ImageFont.load_default()
+    draw.text((46, 36), "DAILY PAKISTAN UPDATE", fill=(255, 255, 255, 255), font=badge_font)
+
+    # Green accent line above the headline
+    draw.rectangle([(0, banner_top), (target_w, banner_top + 6)], fill=(1, 121, 61, 255))
+
+    # Headline text
+    try:
+        hl_font = ImageFont.truetype(font_path, 38)
+    except Exception:
+        try:
+            hl_font = ImageFont.truetype("DejaVuSans-Bold.ttf", 34)
+        except Exception:
+            hl_font = ImageFont.load_default()
+
+    text = (headline_text or "").strip()
+    if len(text) > 110:
+        text = text[:107] + "..."
+    draw.text((40, banner_top + 28), text, fill=(255, 255, 255, 255), font=hl_font)
+
+    return Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
+
 def main():
     history = load_history()
     articles = fetch_unposted_articles(history)
@@ -246,7 +356,39 @@ def main():
             break
         print(f"Processing: {title}")
         urdu_text = generate_urdu_post(title, summary)
-        img_path = generate_image_cloudflare(title, fallback_url=image_url)
+        photo = None
+
+        # 1. Try the original news photo URL extracted from the RSS feed
+        if image_url:
+            try:
+                r = requests.get(
+                    image_url,
+                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+                    timeout=12,
+                )
+                if r.ok:
+                    candidate = Image.open(BytesIO(r.content)).convert("RGB")
+                    if candidate.width >= 300 and candidate.height >= 200:
+                        photo = candidate
+                        print(f"Using original article photo: {image_url}")
+            except Exception as e:
+                print(f"Original photo download failed: {e}")
+
+        # 2. If no original photo was found, fall back to photorealistic AI
+        if photo is None:
+            print("No original photo found — using photorealistic AI fallback...")
+            raw_ai_path = generate_image_cloudflare(title, fallback_url=image_url)
+            if raw_ai_path and os.path.exists(raw_ai_path):
+                photo = Image.open(raw_ai_path).convert("RGB")
+
+        # 3. Apply the news-channel headline banner onto whichever photo won
+        if photo is not None:
+            final_img = apply_news_overlay(photo, title)
+            img_path = "post_image.jpg"
+            final_img.save(img_path, "JPEG", quality=92)
+        else:
+            img_path = None
+
         post_to_facebook(urdu_text, img_path)
 
         history.append(article_id)
