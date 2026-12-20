@@ -190,7 +190,7 @@ def generate_image_cloudflare(title, fallback_url=None):
         "@cf/black-forest-labs/flux-1-schnell",
         "@cf/bytedance/sdxl-lightning",
     ]
-        prompt = (
+    prompt = (
         f"Editorial photojournalism photograph for a news channel: {title}. "
         "Shot on a 35mm DSLR camera, realistic lighting, real people, candid documentary style, "
         "natural colors, sharp focus, authentic Pakistan news photography. "
