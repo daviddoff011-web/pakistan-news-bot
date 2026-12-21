@@ -144,15 +144,20 @@ def get_article_image(article_url: str) -> Image.Image | None:
 # Urdu script generation (Gemini with Groq failover)
 # ---------------------------------------------------------------------------
 def generate_urdu_script(source_name: str, title: str, summary: str) -> str:
-    prompt = (
-        f"You are a Pakistani news anchor for 'Daily Pakistan Update'. "
-        f"Write a short, crisp Urdu breaking news voiceover script (35 to 50 words max, "
-        f"no hashtags, no emojis, no markdown, no English words except acronyms if needed) "
-        f"based strictly on this news from {source_name}:\n"
-        f"Headline: {title}\n"
-        f"Summary: {summary}\n"
-        f"End naturally with: مزید تازہ ترین خبروں کے لیے ڈیلی پاکستان اپ ڈیٹ کو فالو کریں۔"
-    )
+            prompt = (
+            f"You are a Pakistani news anchor for 'Daily Pakistan Update'. "
+            f"Write a detailed, natural Urdu breaking news bulletin voiceover script (140 to 210 words, "
+            f"strictly in Urdu script, no hashtags, no emojis, no markdown) "
+            f"based strictly on this news from {source_name}:\n"
+            f"Headline: {title}\n"
+            f"Summary: {summary}\n"
+            f"Structure:\n"
+            f"1. Opening hook (1 sentence): ask a sharp question or highlight immediate impact on viewers in Urdu.\n"
+            f"2. Core facts: report only verified details from the headline and summary with no invented numbers.\n"
+            f"3. Mid-bulletin retention line: include a brief Urdu pause/pivot before the final detail.\n"
+            f"4. Closing CTA: end naturally with an Urdu follow call for Daily Pakistan Update."
+
+        )
 
     if GEMINI_API_KEY:
         try:
@@ -303,7 +308,8 @@ async def make_urdu_voiceover(text: str, out_mp3: str = "voice.mp3") -> str:
     communicate = edge_tts.Communicate(text, URDU_VOICE, rate="+5%")
     await communicate.save(out_mp3)
     return out_mp3
-
+MIN_REEL_SEC = 60.0
+MAX_REEL_SEC = 180.0
 
 def get_audio_duration(mp3_path: str) -> float:
     cmd = [
@@ -313,7 +319,7 @@ def get_audio_duration(mp3_path: str) -> float:
         mp3_path,
     ]
     out = subprocess.check_output(cmd, text=True).strip()
-    return max(5.0, min(85.0, float(out) + 0.8))
+    return max(MIN_REEL_SEC, min(MAX_REEL_SEC, float(out) + 1.0))
 
 
 def build_reel_frame(photo: Image.Image, source_name: str, headline: str, out_png: str = "frame.png") -> str:
@@ -381,15 +387,19 @@ def render_reel_mp4(frame_png: str, audio_mp3: str, duration: float, out_mp4: st
         f"zoompan=z='min(zoom+0.0005,1.08)':d={frames}:"
         f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={REEL_W}x{REEL_H}:fps=30"
     )
+        filter_complex = (
+        f"[0:v]{vf}[vout];"
+        f"[1:a]apad=whole_dur={duration:.2f},atrim=0:{duration:.2f},asetpts=PTS-STARTPTS[aout]"
+    )
     cmd = [
         "ffmpeg", "-y",
         "-loop", "1", "-i", frame_png,
         "-i", audio_mp3,
-        "-vf", vf,
+        "-filter_complex", filter_complex,
+        "-map", "[vout]", "-map", "[aout]",
         "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "128k",
         "-t", f"{duration:.2f}",
-        "-shortest",
         "-movflags", "+faststart",
         out_mp4,
     ]
