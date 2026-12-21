@@ -189,6 +189,112 @@ def generate_urdu_script(source_name: str, title: str, summary: str) -> str:
     # Safe fallback if AI keys fail
     return f"اہم خبر۔ {title}۔ مزید تازہ ترین خبروں کے لیے ڈیلی پاکستان اپ ڈیٹ کو فالو کریں۔"
 
+BASE_HASHTAGS = [
+    "#PakistanNews",
+    "#BreakingNews",
+    "#DailyPakistanUpdate",
+    "#UrduNews",
+    "#Reels",
+]
+
+TOPIC_HASHTAGS = [
+    (r"\b(imf|budget|tax|inflation|rupee|dollar|state bank|economy)\b", ["#PakistanEconomy", "#IMF", "#Inflation"]),
+    (r"\b(petrol|fuel|diesel|electricity|tariff|power)\b", ["#PetrolPrice", "#ElectricityBill", "#EnergyCrisis"]),
+    (r"\b(supreme court|high court|verdict|chief justice|bench)\b", ["#SupremeCourt", "#PakistanJudiciary"]),
+    (r"\b(pm|prime minister|cabinet|parliament|senate|assembly|minister)\b", ["#PakistanPolitics", "#Islamabad"]),
+    (r"\b(cricket|pcb|world cup|champions trophy|babar|shaheen|match)\b", ["#PakistanCricket", "#PCB", "#CricketNews"]),
+    (r"\b(army|military|security|border|operation)\b", ["#PakistanArmy", "#NationalSecurity"]),
+    (r"\b(flood|earthquake|weather|rain|alert|emergency)\b", ["#WeatherAlert", "#PakistanWeather"]),
+    (r"\b(election|ecp|protest|strike)\b", ["#Elections", "#PakistanUpdates"]),
+]
+
+
+def build_topic_hashtags(title: str, summary: str) -> list[str]:
+    text = f"{title} {summary}".lower()
+    tags = []
+    for pattern, extra in TOPIC_HASHTAGS:
+        if re.search(pattern, text):
+            for t in extra:
+                if t not in tags:
+                    tags.append(t)
+    for t in BASE_HASHTAGS:
+        if t not in tags:
+            tags.append(t)
+    return tags[:8]
+
+
+def generate_reel_metadata(source_name: str, title: str, summary: str) -> tuple[str, list[str]]:
+    """Returns (trending_title, hashtags) tailored to the story."""
+    fallback_tags = build_topic_hashtags(title, summary)
+    fallback_title = title.strip()[:78]
+
+    prompt = (
+        f"You are a social media editor for 'Daily Pakistan Update' on Facebook Reels.\n"
+        f"Source: {source_name}\n"
+        f"Headline: {title}\n"
+        f"Summary: {summary}\n\n"
+        f"Return STRICT JSON with two keys:\n"
+        f'1. "title": a short, high-CTR trending Reel headline (max 9 words, no emojis, '
+        f'include the strongest searchable entity/keyword from the story).\n'
+        f'2. "hashtags": 6 to 8 relevant trending hashtags (PascalCase, starting with #, '
+        f'matching the actual topic—no generic spam).\n'
+    )
+
+    raw_text = ""
+    if GEMINI_API_KEY:
+        try:
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"gemini-2.5-flash-lite:generateContent?key={GEMINI_API_KEY}"
+            )
+            r = requests.post(
+                url,
+                json={"contents": [{"parts": [{"text": prompt}]}]},
+                timeout=20,
+            )
+            if r.ok:
+                raw_text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+        except Exception as e:
+            print(f"Gemini metadata error: {e}")
+
+    if not raw_text and GROQ_API_KEY:
+        try:
+            r = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+                json={
+                    "model": "llama-3.1-8b-instant",
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.4,
+                },
+                timeout=20,
+            )
+            if r.ok:
+                raw_text = r.json()["choices"][0]["message"]["content"].strip()
+        except Exception as e:
+            print(f"Groq metadata error: {e}")
+
+    if raw_text:
+        match = re.search(r"\{.*\}", raw_text, re.DOTALL)
+        if match:
+            try:
+                data = json.loads(match.group(0))
+                ai_title = str(data.get("title", "")).strip()
+                ai_tags = [
+                    t if t.startswith("#") else f"#{t}"
+                    for t in (data.get("hashtags") or [])
+                    if isinstance(t, str) and t.strip()
+                ]
+                merged_tags = []
+                for t in ai_tags + fallback_tags:
+                    clean = re.sub(r"[^\w#]", "", t)
+                    if clean and clean.lower() not in {x.lower() for x in merged_tags}:
+                        merged_tags.append(clean)
+                return (ai_title[:85] or fallback_title), merged_tags[:8]
+            except Exception as e:
+                print(f"Metadata JSON parse fallback: {e}")
+
+    return fallback_title, fallback_tags
 
 # ---------------------------------------------------------------------------
 # Voiceover + Vertical 9:16 Video Rendering
@@ -360,11 +466,15 @@ def main():
     urdu_script = generate_urdu_script(source_name, title, summary)
     print("Urdu Script:", urdu_script)
 
-    caption = f"{urdu_script}\n\nSource: {source_name}\n#PakistanNews #BreakingNews #DailyPakistanUpdate #Reels"
+    reel_title, hashtags = generate_reel_metadata(source_name, title, summary)
+    print("Trending Reel Title:", reel_title)
+    print("Trending Hashtags:", " ".join(hashtags))
+
+    caption = f"{reel_title}\n\n{urdu_script}\n\nSource: {source_name}\n{' '.join(hashtags)}"
 
     audio_path = asyncio.run(make_urdu_voiceover(urdu_script, "voice.mp3"))
     duration = get_audio_duration(audio_path)
-    frame_path = build_reel_frame(photo, source_name, title, "frame.png")
+    frame_path = build_reel_frame(photo, source_name, reel_title, "frame.png")
     mp4_path = render_reel_mp4(frame_path, audio_path, duration, "reel.mp4")
 
     upload_and_publish_reel(mp4_path, caption)
