@@ -161,7 +161,7 @@ def generate_urdu_script(source_name: str, title: str, summary: str) -> str:
     if not GEMINI_API_KEY:
         print("Gemini script skipped: GEMINI_API_KEY is empty")
     else:
-        for model in ("gemini-2.5-flash-lite", "gemini-2.5-flash"):
+        for model in ("gemini-3.5-flash-lite",):
             try:
                 url = (
                     "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -183,7 +183,7 @@ def generate_urdu_script(source_name: str, title: str, summary: str) -> str:
     if not GROQ_API_KEY:
         print("Groq script skipped: GROQ_API_KEY is empty")
     else:
-        for model in ("llama-3.1-8b-instant", "llama-3.3-70b-versatile"):
+        for model in ("qwen/qwen3.8-27b",):
             try:
                 r = requests.post(
                     "https://api.groq.com/openai/v1/chat/completions",
