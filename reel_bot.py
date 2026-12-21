@@ -263,7 +263,7 @@ def generate_reel_metadata(source_name: str, title: str, summary: str) -> tuple[
         try:
             url = (
                 "https://generativelanguage.googleapis.com/v1beta/models/"
-                f"gemini-2.5-flash-lite:generateContent?key={GEMINI_API_KEY}"
+                f"gemini-3.5-flash-lite:generateContent?key={GEMINI_API_KEY}"
             )
             r = requests.post(
                 url,
@@ -281,7 +281,7 @@ def generate_reel_metadata(source_name: str, title: str, summary: str) -> tuple[
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
                 json={
-                    "model": "llama-3.1-8b-instant",
+                    "model": "qwen/qwen3.8-27b",
                     "messages": [{"role": "user", "content": prompt}],
                     "temperature": 0.4,
                 },
