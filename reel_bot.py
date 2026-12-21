@@ -319,7 +319,7 @@ def generate_reel_metadata(source_name: str, title: str, summary: str) -> tuple[
 # Voiceover + Vertical 9:16 Video Rendering
 # ---------------------------------------------------------------------------
 async def make_urdu_voiceover(text: str, out_mp3: str = "voice.mp3") -> str:
-    communicate = edge_tts.Communicate(text, URDU_VOICE, rate="+5%")
+    communicate = edge_tts.Communicate(text, URDU_VOICE, rate="-5%")
     await communicate.save(out_mp3)
     return out_mp3
 
