@@ -11,6 +11,120 @@ from io import BytesIO
 from urllib.parse import urljoin
 from PIL import Image, ImageDraw, ImageFont
 
+try:
+    import arabic_reshaper
+    from bidi.algorithm import get_display
+    HAS_URDU_SHAPING = True
+except ImportError:
+    HAS_URDU_SHAPING = False
+
+
+def shape_urdu(text):
+    cleaned = re.sub(r"\s+", " ", (text or "")).strip()
+    if not cleaned:
+        return ""
+    if not HAS_URDU_SHAPING:
+        return cleaned
+    try:
+        reshaped = arabic_reshaper.reshape(cleaned)
+        return get_display(reshaped)
+    except Exception:
+        return cleaned
+
+
+def load_urdu_font(size):
+    candidates = [
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
+        "/usr/share/fonts/opentype/noto/NotoNastaliqUrdu-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def load_latin_font(size):
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def draw_rounded_card(base_rgba, box, fill, border_fill, radius=56, border_w=10):
+    x0, y0, x1, y1 = box
+    layer = Image.new("RGBA", base_rgba.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    d.rounded_rectangle([x0, y0, x1, y1], radius=radius, fill=fill)
+    d.rounded_rectangle(
+        [x0, y0, x1, y1],
+        radius=radius,
+        outline=border_fill,
+        width=border_w,
+    )
+    return Image.alpha_composite(base_rgba, layer)
+
+
+def wrap_text_lines(draw, text, font, max_w):
+    words = (text or "").split()
+    if not words:
+        return []
+    lines, cur = [], ""
+    for w in words:
+        test = f"{cur} {w}".strip()
+        shaped = shape_urdu(test)
+        bbox = draw.textbbox((0, 0), shaped, font=font)
+        if (bbox[2] - bbox[0]) <= max_w:
+            cur = test
+        else:
+            if cur:
+                lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def split_urdu_cards(urdu_text, fallback_title):
+    """Extracts a punchy Urdu hook and 1-2 sentence detail line from the generated Urdu post."""
+    raw_lines = [
+        ln.strip()
+        for ln in (urdu_text or "").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    if not raw_lines:
+        return "اہم خبر!", (fallback_title or "").strip()[:100]
+
+    hook = re.sub(r"[#*]+", "", raw_lines[0]).strip()
+    if len(hook) > 48:
+        hook = hook[:45].rsplit(" ", 1)[0]
+
+    body = " ".join(re.sub(r"[#*]+", "", ln).strip() for ln in raw_lines[1:3]).strip()
+    if not body:
+        parts = [p.strip() for p in re.split(r"[۔!?]+", hook) if p.strip()]
+        if len(parts) > 1:
+            hook = parts[0]
+            body = " ".join(parts[1:3])
+        else:
+            body = (fallback_title or "").strip()
+
+    if len(body) > 110:
+        body = body[:107].rsplit(" ", 1)[0]
+    return hook or "اہم خبر!", body
+
+
 def get_original_article_image(entry, article_url):
     """Tries to download the real photo from the RSS entry or the article's og:image tag."""
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -61,6 +175,7 @@ def get_original_article_image(entry, article_url):
 
     return None
 
+
 # Load environment variables from GitHub Secrets
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
@@ -104,7 +219,7 @@ def generate_urdu_post_gemini(title, summary):
         f"Write a short, engaging breaking news Facebook post in Urdu based on this Pakistan news:\n"
         f"Headline: {title}\n"
         f"Details: {summary}\n\n"
-        f"Include an attention-grabbing Urdu headline at the top, 2-3 clear sentences of facts, "
+        f"Include an attention-grabbing Urdu headline at the top (4-7 words), 2-3 clear sentences of facts, "
         f"and 3-5 relevant hashtags at the bottom. Return ONLY the Urdu post text."
     )
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
@@ -129,7 +244,7 @@ def generate_urdu_post_groq(title, summary):
         f"Write a short, engaging breaking news Facebook post in Urdu based on this Pakistan news:\n"
         f"Headline: {title}\n"
         f"Details: {summary}\n\n"
-        f"Include an attention-grabbing Urdu headline at the top, 2-3 clear sentences of facts, "
+        f"Include an attention-grabbing Urdu headline at the top (4-7 words), 2-3 clear sentences of facts, "
         f"and 3-5 relevant hashtags at the bottom. Return ONLY the Urdu post text."
     )
     payload = {
@@ -153,32 +268,21 @@ def generate_urdu_post(title, summary):
 
 def generate_local_news_card(title, out_path="news_card.png"):
     import textwrap
-    from PIL import Image, ImageDraw, ImageFont
 
-    w, h = 1200, 630
+    w, h = 1080, 1080
     img = Image.new("RGB", (w, h), (15, 23, 42))
     draw = ImageDraw.Draw(img)
-    draw.rectangle([0, 0, w, 90], fill=(185, 28, 28))
+    draw.rectangle([0, 0, w, 100], fill=(185, 28, 28))
 
-    font_paths = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-    ]
-    banner_font = body_font = ImageFont.load_default()
-    for path in font_paths:
-        try:
-            banner_font = ImageFont.truetype(path, 38)
-            body_font = ImageFont.truetype(path, 48)
-            break
-        except OSError:
-            continue
+    banner_font = load_latin_font(38)
+    body_font = load_latin_font(48)
 
-    draw.text((40, 24), "DAILY PAKISTAN UPDATE", fill=(255, 255, 255), font=banner_font)
+    draw.text((40, 28), "DAILY PAKISTAN UPDATE", fill=(255, 255, 255), font=banner_font)
 
-    wrapped = textwrap.fill(title[:180].strip(), width=34)
+    wrapped = textwrap.fill(title[:180].strip(), width=30)
     bbox = draw.multiline_textbbox((0, 0), wrapped, font=body_font, spacing=16)
     text_h = bbox[3] - bbox[1]
-    y = 90 + max(40, (h - 90 - text_h) // 2)
+    y = 100 + max(40, (h - 100 - text_h) // 2)
 
     draw.multiline_text((60, y), wrapped, fill=(248, 250, 252), font=body_font, spacing=16)
     img.save(out_path)
@@ -284,19 +388,19 @@ def fetch_unposted_articles(history):
                 if article_id not in history and title:
                     articles.append((article_id, title, summary, image_url))
         except Exception as e:
-            
             print(f"Error parsing feed {feed_url}: {e}")
     return articles
 
 
-def apply_news_overlay(img, headline_text, font_path="NotoNastaliqUrdu-Regular.ttf"):
-    """Formats the photo to 1200x675 and stamps a news-channel lower-third banner + headline."""
-    target_w, target_h = 1200, 675
+def apply_news_overlay(img, urdu_hook, urdu_sub=""):
+    """Renders a 1080x1080 TV-style broadcast news graphic with dual Urdu cards."""
+    W, H = 1080, 1080
     img = img.convert("RGB")
 
-    # Resize/center-crop to 16:9 without stretching faces
+    # 1. Center-crop the news photo into the top portion (54% of frame)
+    photo_h = 560
     src_ratio = img.width / img.height
-    dst_ratio = target_w / target_h
+    dst_ratio = W / photo_h
     if src_ratio > dst_ratio:
         new_w = int(img.height * dst_ratio)
         left = (img.width - new_w) // 2
@@ -305,43 +409,87 @@ def apply_news_overlay(img, headline_text, font_path="NotoNastaliqUrdu-Regular.t
         new_h = int(img.width / dst_ratio)
         top = (img.height - new_h) // 2
         img = img.crop((0, top, img.width, top + new_h))
-    img = img.resize((target_w, target_h), Image.LANCZOS)
+    fg = img.resize((W, photo_h), Image.LANCZOS).convert("RGBA")
 
-    overlay = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
+    # 2. Deep royal-blue broadcast background + top news photo
+    canvas = Image.new("RGBA", (W, H), (8, 38, 155, 255))
+    canvas.paste(fg, (0, 0))
 
-    # Dark lower-third gradient strip for readable text
-    banner_top = target_h - 190
-    for y in range(banner_top, target_h):
-        alpha = int(165 + 75 * ((y - banner_top) / 190))
-        draw.line([(0, y), (target_w, y)], fill=(10, 14, 18, alpha))
+    # 3. Left/right electric blue ribbons + bottom gold/orange/red broadcast sweep
+    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    gd.polygon([(0, 0), (42, 0), (18, H), (0, H)], fill=(0, 130, 255, 225))
+    gd.polygon([(W - 42, 0), (W, 0), (W, H), (W - 18, H)], fill=(0, 130, 255, 225))
+    gd.polygon([(0, H - 125), (W, H - 185), (W, H), (0, H)], fill=(245, 165, 0, 240))
+    gd.polygon([(0, H - 68), (W, H - 102), (W, H), (0, H)], fill=(205, 20, 24, 245))
+    canvas = Image.alpha_composite(canvas, glow)
 
-    # Top-left breaking badge
-    draw.rectangle([(30, 26), (320, 70)], fill=(200, 20, 20, 240))
-    try:
-        badge_font = ImageFont.truetype("DejaVuSans-Bold.ttf", 22)
-    except Exception:
-        badge_font = ImageFont.load_default()
-    draw.text((46, 36), "DAILY PAKISTAN UPDATE", fill=(255, 255, 255, 255), font=badge_font)
+    # 4. Top-left slanted brand badge ("DAILY PAKISTAN UPDATE")
+    badge_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(badge_layer)
+    bd.polygon([(0, 0), (445, 0), (405, 108), (0, 108)], fill=(250, 252, 255, 255))
+    bd.polygon([(0, 0), (445, 0), (434, 22), (0, 22)], fill=(12, 85, 215, 255))
+    bd.polygon([(0, 108), (405, 108), (397, 122), (0, 122)], fill=(248, 195, 0, 255))
+    badge_font = load_latin_font(28)
+    sub_badge_font = load_latin_font(18)
+    bd.text((22, 34), "DAILY PAKISTAN", fill=(8, 45, 150, 255), font=badge_font)
+    bd.text((22, 68), "UPDATE", fill=(200, 20, 24, 255), font=sub_badge_font)
+    canvas = Image.alpha_composite(canvas, badge_layer)
 
-    # Green accent line above the headline
-    draw.rectangle([(0, banner_top), (target_w, banner_top + 6)], fill=(1, 121, 61, 255))
+    # 5. Card 1: Dark navy pill with thick white border (Urdu Hook)
+    card1_box = (24, 510, W - 24, 725)
+    canvas = draw_rounded_card(
+        canvas,
+        card1_box,
+        fill=(6, 20, 82, 248),
+        border_fill=(255, 255, 255, 255),
+        radius=78,
+        border_w=10,
+    )
 
-    # Headline text
-    try:
-        hl_font = ImageFont.truetype(font_path, 38)
-    except Exception:
-        try:
-            hl_font = ImageFont.truetype("DejaVuSans-Bold.ttf", 34)
-        except Exception:
-            hl_font = ImageFont.load_default()
+    # 6. Card 2: Crimson card with thick white border (Urdu Subheadline / Details)
+    card2_box = (24, 745, W - 24, 995)
+    canvas = draw_rounded_card(
+        canvas,
+        card2_box,
+        fill=(188, 14, 22, 250),
+        border_fill=(255, 255, 255, 255),
+        radius=58,
+        border_w=10,
+    )
 
-    text = (headline_text or "").strip()
-    if len(text) > 110:
-        text = text[:107] + "..."
-    draw.text((40, banner_top + 28), text, fill=(255, 255, 255, 255), font=hl_font)
+    draw = ImageDraw.Draw(canvas)
+    hook_font = load_urdu_font(78)
+    sub_font = load_urdu_font(56)
 
-    return Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
+    # Render Card 1 (centered bold yellow Urdu hook)
+    hook_lines = wrap_text_lines(draw, urdu_hook, hook_font, (card1_box[2] - card1_box[0]) - 70)
+    total_hook_h = len(hook_lines[:2]) * 86
+    y_hook = card1_box[1] + max(18, (card1_box[3] - card1_box[1] - total_hook_h) // 2)
+    for line in hook_lines[:2]:
+        shaped = shape_urdu(line)
+        bbox = draw.textbbox((0, 0), shaped, font=hook_font)
+        x = (W - (bbox[2] - bbox[0])) // 2
+        draw.text((x + 4, y_hook + 4), shaped, fill=(0, 0, 0, 220), font=hook_font)
+        draw.text((x, y_hook), shaped, fill=(255, 234, 20, 255), font=hook_font)
+        y_hook += 86
+
+    # Render Card 2 (white first line(s), yellow highlight on last line)
+    sub_lines = wrap_text_lines(draw, urdu_sub, sub_font, (card2_box[2] - card2_box[0]) - 64)
+    shown_sub = sub_lines[:3]
+    total_sub_h = len(shown_sub) * 72
+    y_sub = card2_box[1] + max(18, (card2_box[3] - card2_box[1] - total_sub_h) // 2)
+    for idx, line in enumerate(shown_sub):
+        shaped = shape_urdu(line)
+        bbox = draw.textbbox((0, 0), shaped, font=sub_font)
+        x = (W - (bbox[2] - bbox[0])) // 2
+        fill = (255, 234, 20, 255) if idx == len(shown_sub) - 1 and len(shown_sub) > 1 else (255, 255, 255, 255)
+        draw.text((x + 3, y_sub + 3), shaped, fill=(0, 0, 0, 225), font=sub_font)
+        draw.text((x, y_sub), shaped, fill=fill, font=sub_font)
+        y_sub += 72
+
+    return canvas.convert("RGB")
+
 
 def main():
     history = load_history()
@@ -356,6 +504,7 @@ def main():
             break
         print(f"Processing: {title}")
         urdu_text = generate_urdu_post(title, summary)
+        urdu_hook, urdu_sub = split_urdu_cards(urdu_text, title)
         photo = None
 
         # 1. Try the original news photo URL extracted from the RSS feed
@@ -381,9 +530,9 @@ def main():
             if raw_ai_path and os.path.exists(raw_ai_path):
                 photo = Image.open(raw_ai_path).convert("RGB")
 
-        # 3. Apply the news-channel headline banner onto whichever photo won
+        # 3. Apply the TV-style dual-card Urdu broadcast overlay
         if photo is not None:
-            final_img = apply_news_overlay(photo, title)
+            final_img = apply_news_overlay(photo, urdu_hook, urdu_sub)
             img_path = "post_image.jpg"
             final_img.save(img_path, "JPEG", quality=92)
         else:
