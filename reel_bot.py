@@ -144,20 +144,20 @@ def get_article_image(article_url: str) -> Image.Image | None:
 # Urdu script generation (Gemini with Groq failover)
 # ---------------------------------------------------------------------------
 def generate_urdu_script(source_name: str, title: str, summary: str) -> str:
-            prompt = (
-            f"You are a Pakistani news anchor for 'Daily Pakistan Update'. "
-            f"Write a detailed, natural Urdu breaking news bulletin voiceover script (140 to 210 words, "
-            f"strictly in Urdu script, no hashtags, no emojis, no markdown) "
-            f"based strictly on this news from {source_name}:\n"
-            f"Headline: {title}\n"
-            f"Summary: {summary}\n"
-            f"Structure:\n"
-            f"1. Opening hook (1 sentence): ask a sharp question or highlight immediate impact on viewers in Urdu.\n"
-            f"2. Core facts: report only verified details from the headline and summary with no invented numbers.\n"
-            f"3. Mid-bulletin retention line: include a brief Urdu pause/pivot before the final detail.\n"
-            f"4. Closing CTA: end naturally with an Urdu follow call for Daily Pakistan Update."
+    prompt = (
+        f"You are a Pakistani news anchor for 'Daily Pakistan Update'. "
+        f"Write a detailed, natural Urdu breaking news bulletin voiceover script (140 to 210 words, "
+        f"strictly in Urdu script, no hashtags, no emojis, no markdown) "
+        f"based strictly on this news from {source_name}:\n"
+        f"Headline: {title}\n"
+        f"Summary: {summary}\n"
+        f"Structure:\n"
+        f"1. Opening hook (1 sentence): ask a sharp question or highlight immediate impact on viewers in Urdu.\n"
+        f"2. Core facts: report only verified details from the headline and summary with no invented numbers.\n"
+        f"3. Mid-bulletin retention line: include a brief Urdu pause/pivot before the final detail.\n"
+        f"4. Closing CTA: end naturally with an Urdu follow call for Daily Pakistan Update."
+    )
 
-        )
 
     if GEMINI_API_KEY:
         try:
