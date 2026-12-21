@@ -387,7 +387,7 @@ def render_reel_mp4(frame_png: str, audio_mp3: str, duration: float, out_mp4: st
         f"zoompan=z='min(zoom+0.0005,1.08)':d={frames}:"
         f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={REEL_W}x{REEL_H}:fps=30"
     )
-        filter_complex = (
+    filter_complex = (
         f"[0:v]{vf}[vout];"
         f"[1:a]apad=whole_dur={duration:.2f},atrim=0:{duration:.2f},asetpts=PTS-STARTPTS[aout]"
     )
@@ -405,25 +405,6 @@ def render_reel_mp4(frame_png: str, audio_mp3: str, duration: float, out_mp4: st
     ]
     subprocess.run(cmd, check=True)
     return out_mp4
-
-
-# ---------------------------------------------------------------------------
-# Publish Reel to Facebook Page (3-phase Graph API upload)
-# ---------------------------------------------------------------------------
-def upload_and_publish_reel(mp4_path: str, description: str) -> dict:
-    base_url = f"https://graph.facebook.com/{GRAPH_VERSION}/{FB_PAGE_ID}/video_reels"
-
-    # Phase 1: Start session
-    start_resp = requests.post(
-        base_url,
-        data={"upload_phase": "start", "access_token": FB_PAGE_ACCESS_TOKEN},
-        timeout=30,
-    )
-    start_resp.raise_for_status()
-    start_data = start_resp.json()
-    video_id = start_data["video_id"]
-    upload_url = start_data["upload_url"]
-    print(f"Reel session started: {video_id}")
 
     # Phase 2: Upload MP4 binary
     file_size = os.path.getsize(mp4_path)
