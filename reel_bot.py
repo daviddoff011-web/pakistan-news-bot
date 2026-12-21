@@ -158,42 +158,50 @@ def generate_urdu_script(source_name: str, title: str, summary: str) -> str:
         f"4. Closing CTA: end naturally with an Urdu follow call for Daily Pakistan Update."
     )
 
-    if GEMINI_API_KEY:
-        try:
-            url = (
-                "https://generativelanguage.googleapis.com/v1beta/models/"
-                f"gemini-2.5-flash-lite:generateContent?key={GEMINI_API_KEY}"
-            )
-            r = requests.post(
-                url,
-                json={"contents": [{"parts": [{"text": prompt}]}]},
-                timeout=20,
-            )
-            if r.ok:
-                text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-                if text:
-                    return text
-        except Exception as e:
-            print(f"Gemini script error: {e}")
+    if not GEMINI_API_KEY:
+        print("Gemini script skipped: GEMINI_API_KEY is empty")
+    else:
+        for model in ("gemini-2.5-flash-lite", "gemini-2.5-flash"):
+            try:
+                url = (
+                    "https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{model}:generateContent?key={GEMINI_API_KEY}"
+                )
+                r = requests.post(
+                    url,
+                    json={"contents": [{"parts": [{"text": prompt}]}]},
+                    timeout=20,
+                )
+                if r.ok:
+                    text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                    if text:
+                        return text
+                print(f"Gemini ({model}) HTTP {r.status_code}: {r.text[:200]}")
+            except Exception as e:
+                print(f"Gemini ({model}) script error: {e}")
 
-    if GROQ_API_KEY:
-        try:
-            r = requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
-                json={
-                    "model": "llama-3.1-8b-instant",
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.4,
-                },
-                timeout=20,
-            )
-            if r.ok:
-                text = r.json()["choices"][0]["message"]["content"].strip()
-                if text:
-                    return text
-        except Exception as e:
-            print(f"Groq script error: {e}")
+    if not GROQ_API_KEY:
+        print("Groq script skipped: GROQ_API_KEY is empty")
+    else:
+        for model in ("llama-3.1-8b-instant", "llama-3.3-70b-versatile"):
+            try:
+                r = requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+                    json={
+                        "model": model,
+                        "messages": [{"role": "user", "content": prompt}],
+                        "temperature": 0.4,
+                    },
+                    timeout=20,
+                )
+                if r.ok:
+                    text = r.json()["choices"][0]["message"]["content"].strip()
+                    if text:
+                        return text
+                print(f"Groq ({model}) HTTP {r.status_code}: {r.text[:200]}")
+            except Exception as e:
+                print(f"Groq ({model}) script error: {e}")
 
     # Safe fallback if AI keys fail
     return f"اہم خبر۔ {title}۔ مزید تازہ ترین خبروں کے لیے ڈیلی پاکستان اپ ڈیٹ کو فالو کریں۔"
