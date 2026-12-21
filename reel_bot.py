@@ -406,27 +406,44 @@ def render_reel_mp4(frame_png: str, audio_mp3: str, duration: float, out_mp4: st
     subprocess.run(cmd, check=True)
     return out_mp4
 
-    def upload_and_publish_reel(mp4_path: str, caption: str):
-        # Phase 2: Upload MP4 binary
-        file_size = os.path.getsize(mp4_path)
-        with open(mp4_path, "rb") as f:
-            upload_resp = requests.post(
-                upload_url,
-                headers={
-                    "Authorization": f"OAuth {FB_PAGE_ACCESS_TOKEN}",
-                    "offset": "0",
-                    "file_size": str(file_size),
-                },
-                data=f.read(),
-                timeout=120,
-            )
-        upload_resp.raise_for_status()
-        print("Reel video uploaded:", upload_resp.text)
-    
-        # Phase 3: Publish Reel
-        finish_resp = requests.post(
-            base_url,
-            data={
+
+def upload_and_publish_reel(mp4_path: str, caption: str):
+    base_url = f"https://graph.facebook.com/{GRAPH_VERSION}/{FB_PAGE_ID}/video_reels"
+
+    # Phase 1: Initialize Reel upload session
+    start_resp = requests.post(
+        base_url,
+        data={
+            "upload_phase": "start",
+            "access_token": FB_PAGE_ACCESS_TOKEN,
+        },
+        timeout=60,
+    )
+    start_resp.raise_for_status()
+    start_data = start_resp.json()
+    video_id = start_data["video_id"]
+    upload_url = start_data.get("upload_url") or f"https://rupload.facebook.com/video-upload/{GRAPH_VERSION}/{video_id}"
+
+    # Phase 2: Upload MP4 binary
+    file_size = os.path.getsize(mp4_path)
+    with open(mp4_path, "rb") as f:
+        upload_resp = requests.post(
+            upload_url,
+            headers={
+                "Authorization": f"OAuth {FB_PAGE_ACCESS_TOKEN}",
+                "offset": "0",
+                "file_size": str(file_size),
+            },
+            data=f.read(),
+            timeout=120,
+        )
+    upload_resp.raise_for_status()
+    print("Reel video uploaded:", upload_resp.text)
+
+    # Phase 3: Publish Reel
+    finish_resp = requests.post(
+        base_url,
+        data={
             "upload_phase": "finish",
             "video_id": video_id,
             "video_state": "PUBLISHED",
