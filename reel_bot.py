@@ -22,7 +22,7 @@ GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 
 GRAPH_VERSION = "v26.0"
 # Male: "ur-PK-AsadNeural" | Female: "ur-PK-UzmaNeural"
-URDU_VOICE = "ur-PK-AsadNeural"
+URDU_VOICE = "ur-PK-UzmaNeural"
 
 REEL_W, REEL_H = 1080, 1920
 HISTORY_FILE = "posted_reels.json"
