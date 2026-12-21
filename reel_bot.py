@@ -158,10 +158,12 @@ def generate_urdu_script(source_name: str, title: str, summary: str) -> str:
         f"4. Closing CTA: end naturally with an Urdu follow call for Daily Pakistan Update."
     )
 
-
     if GEMINI_API_KEY:
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key={GEMINI_API_KEY}"
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"gemini-2.5-flash-lite:generateContent?key={GEMINI_API_KEY}"
+            )
             r = requests.post(
                 url,
                 json={"contents": [{"parts": [{"text": prompt}]}]},
@@ -187,12 +189,15 @@ def generate_urdu_script(source_name: str, title: str, summary: str) -> str:
                 timeout=20,
             )
             if r.ok:
-                return r.json()["choices"][0]["message"]["content"].strip()
+                text = r.json()["choices"][0]["message"]["content"].strip()
+                if text:
+                    return text
         except Exception as e:
             print(f"Groq script error: {e}")
 
     # Safe fallback if AI keys fail
     return f"اہم خبر۔ {title}۔ مزید تازہ ترین خبروں کے لیے ڈیلی پاکستان اپ ڈیٹ کو فالو کریں۔"
+
 
 BASE_HASHTAGS = [
     "#PakistanNews",
@@ -301,6 +306,7 @@ def generate_reel_metadata(source_name: str, title: str, summary: str) -> tuple[
 
     return fallback_title, fallback_tags
 
+
 # ---------------------------------------------------------------------------
 # Voiceover + Vertical 9:16 Video Rendering
 # ---------------------------------------------------------------------------
@@ -308,10 +314,13 @@ async def make_urdu_voiceover(text: str, out_mp3: str = "voice.mp3") -> str:
     communicate = edge_tts.Communicate(text, URDU_VOICE, rate="+5%")
     await communicate.save(out_mp3)
     return out_mp3
+
+
 MIN_REEL_SEC = 60.0
 MAX_REEL_SEC = 180.0
 
-def get_audio_duration(mp3_path: str) -> float:
+
+def get_raw_audio_duration(mp3_path: str) -> float:
     cmd = [
         "ffprobe", "-v", "error",
         "-show_entries", "format=duration",
@@ -319,7 +328,12 @@ def get_audio_duration(mp3_path: str) -> float:
         mp3_path,
     ]
     out = subprocess.check_output(cmd, text=True).strip()
-    return max(MIN_REEL_SEC, min(MAX_REEL_SEC, float(out) + 1.0))
+    return float(out)
+
+
+def get_audio_duration(mp3_path: str) -> float:
+    raw = get_raw_audio_duration(mp3_path)
+    return max(MIN_REEL_SEC, min(MAX_REEL_SEC, raw + 1.0))
 
 
 def build_reel_frame(photo: Image.Image, source_name: str, headline: str, out_png: str = "frame.png") -> str:
@@ -422,7 +436,10 @@ def upload_and_publish_reel(mp4_path: str, caption: str):
     start_resp.raise_for_status()
     start_data = start_resp.json()
     video_id = start_data["video_id"]
-    upload_url = start_data.get("upload_url") or f"https://rupload.facebook.com/video-upload/{GRAPH_VERSION}/{video_id}"
+    upload_url = (
+        start_data.get("upload_url")
+        or f"https://rupload.facebook.com/video-upload/{GRAPH_VERSION}/{video_id}"
+    )
 
     # Phase 2: Upload MP4 binary
     file_size = os.path.getsize(mp4_path)
@@ -482,6 +499,14 @@ def main():
     caption = f"{reel_title}\n\n{urdu_script}\n\nSource: {source_name}\n{' '.join(hashtags)}"
 
     audio_path = asyncio.run(make_urdu_voiceover(urdu_script, "voice.mp3"))
+    if not os.path.exists(audio_path) or os.path.getsize(audio_path) < 15_000:
+        raise RuntimeError(f"TTS audio too small/missing: {audio_path}")
+
+    raw_audio_sec = get_raw_audio_duration(audio_path)
+    print(f"Voiceover raw duration: {raw_audio_sec:.2f}s | words: {len(urdu_script.split())}")
+    if raw_audio_sec < 20.0:
+        raise RuntimeError(f"Voiceover unexpectedly short ({raw_audio_sec:.2f}s); aborting publish.")
+
     duration = get_audio_duration(audio_path)
     frame_path = build_reel_frame(photo, source_name, reel_title, "frame.png")
     mp4_path = render_reel_mp4(frame_path, audio_path, duration, "reel.mp4")
