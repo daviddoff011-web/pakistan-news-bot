@@ -27,6 +27,34 @@ except ImportError:
     get_display = None
     HAS_BIDI = False
 
+def get_working_urdu_font_path():
+    repo_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(repo_dir, "NotoNastaliqUrdu-Regular.ttf"),
+        os.path.join(repo_dir, "NotoNastaliqUrdu-Bold.ttf"),
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
+        "/tmp/urdu_font.ttf",
+    ]
+    for p in candidates:
+        if os.path.exists(p) and os.path.getsize(p) > 50000:
+            return p
+
+    urls = [
+        "https://github.com/google/fonts/raw/main/ofl/notonaskharabic/static/NotoNaskhArabic-Regular.ttf",
+        "https://github.com/google/fonts/raw/main/ofl/scheherazadenew/ScheherazadeNew-Regular.ttf",
+    ]
+    for u in urls:
+        try:
+            r = requests.get(u, timeout=20)
+            if r.status_code == 200 and len(r.content) > 50000:
+                with open("/tmp/urdu_font.ttf", "wb") as f:
+                    f.write(r.content)
+                return "/tmp/urdu_font.ttf"
+        except Exception as e:
+            print(f"Font download failed ({u}): {e}")
+        return None
+
 CANVAS_W = 1280
 CANVAS_H = 720
 
@@ -133,7 +161,8 @@ def load_font(size, prefer_urdu=False):
 
     base_dir = os.path.dirname(os.path.abspath(__file__))
     if prefer_urdu:
-        paths = ensure_runtime_fonts()
+        urdu_path = get_working_urdu_font_path()
+        paths = [urdu_path] if urdu_path else []
     else:
         paths = [
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
