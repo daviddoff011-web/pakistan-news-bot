@@ -352,7 +352,6 @@ def generate_image_cloudflare(title, fallback_url=None):
 
     return generate_local_news_card(title)
 
-
 def post_to_facebook(message, image_path=None):
         message = re.sub(r"\*\*", "", message or "").strip()
     if image_path and os.path.exists(image_path):
