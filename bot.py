@@ -48,6 +48,7 @@ def load_urdu_font(size, bold=False):
         os.path.join(base_dir, ".github", "fonts"),
         os.path.abspath(os.path.join(base_dir, "..", ".github")),
         os.path.abspath(os.path.join(base_dir, "..", ".github", "fonts")),
+        "/usr/share/fonts/truetype/noto",
     ]
 
     for folder in search_dirs:
