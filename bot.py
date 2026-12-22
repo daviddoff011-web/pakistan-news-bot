@@ -27,13 +27,9 @@ def shape_urdu(text):
     if not HAS_URDU_SHAPING:
         return cleaned
     try:
-        reshaped = URDU_RESHAPER.reshape(cleaned) if URDU_RESHAPER else arabic_reshaper.reshape(cleaned)
-        return reshaped
+        return arabic_reshaper.reshape(cleaned)
     except Exception:
         return cleaned
-
-
-import subprocess
 
 
 def load_urdu_font(size, bold=False):
@@ -344,6 +340,7 @@ def generate_image_cloudflare(title, fallback_url=None):
 
     return generate_local_news_card(title)
 
+
 def post_to_facebook(message, image_path=None):
     message = re.sub(r"\*\*", "", message or "").strip()
     if image_path and os.path.exists(image_path):
@@ -403,8 +400,8 @@ def strip_emojis(text):
         "",
         text or "",
     )
-    
     return re.sub(r"\s+", " ", cleaned).strip()
+
 
 def _crop_portrait(img, size, focus_y=0.22):
     img = ImageOps.exif_transpose(img.convert("RGBA"))
@@ -485,6 +482,8 @@ def build_faceoff_canvas(
         )
 
     return canvas, boxes
+
+
 def draw_aligned_urdu_box(
     draw,
     text,
@@ -562,9 +561,9 @@ def draw_aligned_urdu_box(
         draw.text((x, y), shaped, fill=fill, font=chosen_font)
         y += step
 
+
 def apply_news_overlay(img, urdu_hook, urdu_sub=""):
-    """Renders a 1080x1080 TV-style broadcast news graphic with dual Urdu cards."""
-    W, H = 1080, 1080
+    """Renders a 1280x720 TV-style broadcast news graphic with four Urdu pills."""
     img = img.convert("RGB")
 
     canvas, boxes = build_faceoff_canvas(
@@ -576,7 +575,7 @@ def apply_news_overlay(img, urdu_hook, urdu_sub=""):
     )
     W, H = canvas.size
 
-    # 3. Left/right electric blue ribbons + bottom gold/orange/red broadcast sweep
+    # 3. Left/right electric blue ribbons
     glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow)
     gd.polygon([(0, 0), (42, 0), (18, H), (0, H)], fill=(0, 130, 255, 225))
@@ -613,48 +612,9 @@ def apply_news_overlay(img, urdu_hook, urdu_sub=""):
         )
 
     draw = ImageDraw.Draw(canvas)
-    hook_font = load_urdu_font(78)
-    sub_font = load_urdu_font(56)
 
-        # Helper to fit Nastaliq text strictly inside a rounded box
-    def fit_and_draw_card(lines, base_size, min_size, max_lines, box, step_ratio, y_bias, colors, shadow_alpha):
-        box_w = (box[2] - box[0]) - 96
-        box_h = (box[3] - box[1]) - 36
-        chosen_font = load_urdu_font(base_size)
-        shaped_lines = []
-
-        for size in range(base_size, min_size - 1, -4):
-            test_font = load_urdu_font(size)
-            raw_text = " ".join(lines) if isinstance(lines, (list, tuple)) else lines
-            wrapped = wrap_text_lines(draw, strip_emojis(raw_text), test_font, box_w)[:max_lines]
-            shaped = [shape_urdu(ln) for ln in wrapped]
-            step = max(48, int(size * step_ratio))
-            total_h = len(shaped) * step
-            max_line_w = max((draw.textbbox((0, 0), s, font=test_font)[2] - draw.textbbox((0, 0), s, font=test_font)[0]) for s in shaped) if shaped else 0
-            chosen_font = test_font
-            shaped_lines = shaped
-            if total_h <= box_h and max_line_w <= box_w:
-                break
-
-        step = max(48, int(chosen_font.size * step_ratio))
-        if len(shaped_lines) * step > box_h and shaped_lines:
-            step = max(42, box_h // len(shaped_lines))
-        total_h = len(shaped_lines) * step
-        y = box[1] + max(16, (box[3] - box[1] - total_h) // 2) + y_bias
-        max_y = box[3] - int(chosen_font.size * 1.15)
-        y = min(y, max(box[1] + 14, max_y - (len(shaped_lines) - 1) * step))
-
-        for idx, shaped in enumerate(shaped_lines):
-            bbox = draw.textbbox((0, 0), shaped, font=chosen_font)
-            line_w = bbox[2] - bbox[0]
-            x = box[0] + max(36, ((box[2] - box[0]) - line_w) // 2)
-            fill = colors[-1] if (idx == len(shaped_lines) - 1 and len(shaped_lines) > 1 and len(colors) > 1) else colors[0]
-            draw.text((x + 3, y + 3), shaped, fill=(0, 0, 0, shadow_alpha), font=chosen_font)
-            draw.text((x, y), shaped, fill=fill, font=chosen_font)
-            y += step
-
-        urdu_hook_clean = re.sub(r"\*+", "", urdu_hook or "").strip()
-        urdu_sub_clean = re.sub(r"\*+", "", urdu_sub or "").strip()
+    urdu_hook_clean = re.sub(r"\*+", "", urdu_hook or "").strip()
+    urdu_sub_clean = re.sub(r"\*+", "", urdu_sub or "").strip()
 
     draw_aligned_urdu_box(
         draw, urdu_hook_clean, box=boxes["top_red"],
@@ -680,7 +640,7 @@ def apply_news_overlay(img, urdu_hook, urdu_sub=""):
         pad_x=24, pad_y=12, line_ratio=1.12, y_bias=-4,
         colors=((255, 255, 255, 255),),
     )
-        return canvas.convert("RGB")
+    return canvas.convert("RGB")
 
 
 def main():
@@ -722,12 +682,11 @@ def main():
             if raw_ai_path and os.path.exists(raw_ai_path):
                 photo = Image.open(raw_ai_path).convert("RGB")
 
-        # 3. Apply the TV-style dual-card Urdu broadcast overlay
+        # 3. Apply the TV-style four-pill Urdu broadcast overlay
         if photo is not None:
             final_img = apply_news_overlay(photo, urdu_hook, urdu_sub) or photo
             img_path = "post_image.jpg"
             final_img.save(img_path, "JPEG", quality=92)
-
         else:
             img_path = None
 
