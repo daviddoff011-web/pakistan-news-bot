@@ -9,7 +9,7 @@ from bs4 import BeautifulSoup
 import re
 from io import BytesIO
 from urllib.parse import urljoin
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 try:
     import arabic_reshaper
@@ -405,6 +405,86 @@ def strip_emojis(text):
     )
     
     return re.sub(r"\s+", " ", cleaned).strip()
+
+def _crop_portrait(img, size, focus_y=0.22):
+    img = ImageOps.exif_transpose(img.convert("RGBA"))
+    return ImageOps.fit(
+        img,
+        size,
+        method=Image.Resampling.LANCZOS,
+        centering=(0.5, focus_y),
+    )
+
+
+def _round_rect_mask(size, radius):
+    w, h = size
+    mask = Image.new("L", (w, h), 0)
+    d = ImageDraw.Draw(mask)
+    d.rounded_rectangle([0, 0, w - 1, h - 1], radius=radius, fill=255)
+    return mask
+
+
+def build_faceoff_canvas(
+    left_img,
+    right_img,
+    bg_img=None,
+    map_img=None,
+    badge_img=None,
+    width=1280,
+    height=720,
+):
+    canvas = Image.new("RGBA", (width, height), (14, 24, 46, 255))
+
+    if bg_img is not None:
+        bg = _crop_portrait(bg_img, (width, height), focus_y=0.45).filter(
+            ImageFilter.GaussianBlur(radius=2)
+        )
+        canvas.alpha_composite(bg)
+
+    panel_w = int(width * 0.44)
+    if left_img is not None:
+        lp = _crop_portrait(left_img, (panel_w, height), focus_y=0.20)
+        canvas.alpha_composite(lp, (0, 0))
+    if right_img is not None:
+        rp = _crop_portrait(right_img, (panel_w, height), focus_y=0.20)
+        canvas.alpha_composite(rp, (width - panel_w, 0))
+
+    if map_img is not None:
+        mw, mh = int(width * 0.23), int(height * 0.34)
+        mp = _crop_portrait(map_img, (mw, mh), focus_y=0.5)
+        mask = _round_rect_mask((mw, mh), radius=28)
+        canvas.paste(mp, (width - mw - 12, height - mh - 12), mask)
+
+    if badge_img is not None:
+        bw, bh = int(width * 0.21), int(height * 0.14)
+        bp = _crop_portrait(badge_img, (bw, bh), focus_y=0.5)
+        canvas.alpha_composite(bp, (14, 14))
+
+    boxes = {
+        "top_red": (int(width * 0.26), 14, int(width * 0.74), int(height * 0.34)),
+        "mid_navy": (int(width * 0.25), int(height * 0.40), int(width * 0.75), int(height * 0.76)),
+        "bot_red": (18, int(height * 0.76), int(width * 0.49), height - 14),
+        "bot_green": (int(width * 0.51), int(height * 0.76), int(width * 0.79), height - 14),
+    }
+
+    draw = ImageDraw.Draw(canvas)
+    pill_styles = [
+        ("top_red", (195, 10, 18, 245), 42),
+        ("mid_navy", (8, 28, 118, 245), 46),
+        ("bot_red", (175, 8, 16, 245), 42),
+        ("bot_green", (10, 115, 22, 245), 42),
+    ]
+    for key, fill, rad in pill_styles:
+        x0, y0, x1, y1 = boxes[key]
+        draw.rounded_rectangle(
+            [x0, y0, x1, y1],
+            radius=rad,
+            fill=fill,
+            outline=(255, 255, 255, 235),
+            width=4,
+        )
+
+    return canvas, boxes
 def draw_aligned_urdu_box(
     draw,
     text,
@@ -487,31 +567,20 @@ def apply_news_overlay(img, urdu_hook, urdu_sub=""):
     W, H = 1080, 1080
     img = img.convert("RGB")
 
-    # 1. Center-crop the news photo into the top portion (54% of frame)
-    photo_h = 560
-    src_ratio = img.width / img.height
-    dst_ratio = W / photo_h
-    if src_ratio > dst_ratio:
-        new_w = int(img.height * dst_ratio)
-        left = (img.width - new_w) // 2
-        img = img.crop((left, 0, left + new_w, img.height))
-    else:
-        new_h = int(img.width / dst_ratio)
-        top = (img.height - new_h) // 2
-        img = img.crop((0, top, img.width, top + new_h))
-    fg = img.resize((W, photo_h), Image.LANCZOS).convert("RGBA")
-
-    # 2. Deep royal-blue broadcast background + top news photo
-    canvas = Image.new("RGBA", (W, H), (8, 38, 155, 255))
-    canvas.paste(fg, (0, 0))
+    canvas, boxes = build_faceoff_canvas(
+        left_img=img,
+        right_img=img,
+        bg_img=img,
+        width=1280,
+        height=720,
+    )
+    W, H = canvas.size
 
     # 3. Left/right electric blue ribbons + bottom gold/orange/red broadcast sweep
     glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow)
     gd.polygon([(0, 0), (42, 0), (18, H), (0, H)], fill=(0, 130, 255, 225))
     gd.polygon([(W - 42, 0), (W, 0), (W, H), (W - 18, H)], fill=(0, 130, 255, 225))
-    gd.polygon([(0, H - 125), (W, H - 185), (W, H), (0, H)], fill=(245, 165, 0, 240))
-    gd.polygon([(0, H - 68), (W, H - 102), (W, H), (0, H)], fill=(205, 20, 24, 245))
     canvas = Image.alpha_composite(canvas, glow)
 
     # 4. Top-left slanted brand badge ("DAILY PAKISTAN UPDATE")
@@ -526,27 +595,22 @@ def apply_news_overlay(img, urdu_hook, urdu_sub=""):
     bd.text((22, 68), "UPDATE", fill=(200, 20, 24, 255), font=sub_badge_font)
     canvas = Image.alpha_composite(canvas, badge_layer)
 
-    # 5. Card 1: Dark navy pill with thick white border (Urdu Hook)
-    card1_box = (24, 510, W - 24, 725)
-    canvas = draw_rounded_card(
-        canvas,
-        card1_box,
-        fill=(6, 20, 82, 248),
-        border_fill=(255, 255, 255, 255),
-        radius=78,
-        border_w=10,
-    )
-
-    # 6. Card 2: Crimson card with thick white border (Urdu Subheadline / Details)
-    card2_box = (24, 745, W - 24, 995)
-    canvas = draw_rounded_card(
-        canvas,
-        card2_box,
-        fill=(188, 14, 22, 250),
-        border_fill=(255, 255, 255, 255),
-        radius=58,
-        border_w=10,
-    )
+    # 5. Four-pill Urdu face-off cards (top crimson, mid navy, bottom red & green)
+    pill_specs = [
+        ("top_red", (195, 10, 18, 245), 42),
+        ("mid_navy", (8, 28, 118, 245), 46),
+        ("bot_red", (175, 8, 16, 245), 42),
+        ("bot_green", (10, 115, 22, 245), 42),
+    ]
+    for key, fill, rad in pill_specs:
+        canvas = draw_rounded_card(
+            canvas,
+            boxes[key],
+            fill=fill,
+            border_fill=(255, 255, 255, 255),
+            radius=rad,
+            border_w=6,
+        )
 
     draw = ImageDraw.Draw(canvas)
     hook_font = load_urdu_font(78)
@@ -589,38 +653,33 @@ def apply_news_overlay(img, urdu_hook, urdu_sub=""):
             draw.text((x, y), shaped, fill=fill, font=chosen_font)
             y += step
 
-    # Render Card 1 (blue box)
-        draw_aligned_urdu_box(
-        draw,
-        urdu_hook,
-        box=card1_box,
-        base_size=74,
-        min_size=44,
-        max_lines=2,
-        align="center",
-        pad_x=44,
-        pad_y=24,
-        line_ratio=1.18,
-        y_bias=-8,
+    urdu_hook_clean = re.sub(r"\*+", "", urdu_hook or "").strip()
+    urdu_sub_clean = re.sub(r"\*+", "", urdu_sub or "").strip()
+
+    draw_aligned_urdu_box(
+        draw, urdu_hook_clean, box=boxes["top_red"],
+        base_size=64, min_size=38, max_lines=2, align="center",
+        pad_x=32, pad_y=16, line_ratio=1.15, y_bias=-6,
         colors=((255, 234, 20, 255),),
     )
-
-    # Render Card 2 (red box)
-        draw_aligned_urdu_box(
-        draw,
-        urdu_sub,
-        box=card2_box,
-        base_size=56,
-        min_size=32,
-        max_lines=3,
-        align="center",
-        pad_x=42,
-        pad_y=22,
-        line_ratio=1.12,
-        y_bias=-10,
-        colors=((255, 255, 255, 255), (255, 234, 20, 255)),
+    draw_aligned_urdu_box(
+        draw, urdu_sub_clean, box=boxes["mid_navy"],
+        base_size=58, min_size=36, max_lines=2, align="center",
+        pad_x=36, pad_y=18, line_ratio=1.15, y_bias=-6,
+        colors=((255, 234, 20, 255),),
     )
-
+    draw_aligned_urdu_box(
+        draw, urdu_sub_clean, box=boxes["bot_red"],
+        base_size=46, min_size=28, max_lines=2, align="center",
+        pad_x=24, pad_y=12, line_ratio=1.12, y_bias=-4,
+        colors=((255, 255, 255, 255),),
+    )
+    draw_aligned_urdu_box(
+        draw, urdu_hook_clean, box=boxes["bot_green"],
+        base_size=44, min_size=28, max_lines=2, align="center",
+        pad_x=24, pad_y=12, line_ratio=1.12, y_bias=-4,
+        colors=((255, 255, 255, 255),),
+    )
         return canvas.convert("RGB")
 
 
