@@ -21,13 +21,14 @@ except ImportError:
 
 def shape_urdu(text):
     cleaned = re.sub(r"\s+", " ", (text or "")).strip()
+    cleaned = re.sub(r"[▯□■▪▫【】『』]", "", cleaned).strip()
     if not cleaned:
         return ""
     if not HAS_URDU_SHAPING:
         return cleaned
     try:
-        reshaped = arabic_reshaper.reshape(cleaned)
-        return get_display(reshaped)
+        reshaped = URDU_RESHAPER.reshape(cleaned) if URDU_RESHAPER else arabic_reshaper.reshape(cleaned)
+        return reshaped
     except Exception:
         return cleaned
 
