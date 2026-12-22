@@ -42,16 +42,15 @@ def load_urdu_font(size):
         os.path.join(base_dir, "NotoNastaliqUrdu-Regular.ttf"),
         "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
         "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
-        "/usr/share/fonts/opentype/noto/NotoSansArabic-Regular.ttf",
     ]
     for path in candidates:
         if os.path.exists(path) and os.path.getsize(path) > 10000:
             try:
-                font = ImageFont.truetype(path, int(size), layout_engine=ImageFont.Layout.RAQM)
+                font = ImageFont.truetype(path, int(size))
                 URDU_FONT_CACHE[key] = font
                 if path not in LOGGED_URDU_FONTS:
                     LOGGED_URDU_FONTS.add(path)
-                    print(f"Loaded Urdu font (RAQM): {path}")
+                    print(f"Loaded Urdu font: {path}")
                 return font
             except Exception as e:
                 if path not in LOGGED_URDU_FONTS:
