@@ -665,9 +665,10 @@ def main():
 
         # 3. Apply the TV-style dual-card Urdu broadcast overlay
         if photo is not None:
-            final_img = apply_news_overlay(photo, urdu_hook, urdu_sub)
+            final_img = apply_news_overlay(photo, urdu_hook, urdu_sub) or photo
             img_path = "post_image.jpg"
             final_img.save(img_path, "JPEG", quality=92)
+
         else:
             img_path = None
 
