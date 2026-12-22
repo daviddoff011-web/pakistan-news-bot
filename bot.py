@@ -36,29 +36,21 @@ def shape_urdu(text):
 import subprocess
 
 
-def load_urdu_font(size):
-    discovered = []
-    try:
-        out = subprocess.check_output(["fc-list", ":lang=ur", "file"], text=True, timeout=5)
-        for line in out.splitlines():
-            path = line.split(":", 1)[0].strip()
-            if path and os.path.exists(path):
-                discovered.append(path)
-    except Exception:
-        pass
-
-    candidates = discovered + [
-        "/usr/share/fonts/opentype/noto/NotoNastaliqUrdu-Bold.ttf",
-        "/usr/share/fonts/opentype/noto/NotoNastaliqUrdu-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
-    ]
-    for path in candidates:
-        try:
-            print(f"Loaded Urdu font: {path}")
-            return ImageFont.truetype(path, size)
-        except Exception:
-            continue
+def load_urdu_font(size, bold=False):
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates = (
+        ["NotoNastaliqUrdu-Bold.ttf", "NotoNastaliqUrdu-Regular.ttf"]
+        if bold
+        else ["NotoNastaliqUrdu-Regular.ttf", "NotoNastaliqUrdu-Bold.ttf"]
+    )
+    for name in candidates:
+        path = os.path.join(base_dir, name)
+        if os.path.exists(path):
+            try:
+                print(f"Loaded Urdu font: {path}")
+                return ImageFont.truetype(path, size)
+            except Exception:
+                continue
     return ImageFont.load_default()
 
 
