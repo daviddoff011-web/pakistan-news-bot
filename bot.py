@@ -396,82 +396,63 @@ def draft_urdu_copy(item):
 
 
 def build_broadcast_card(item, headline_ur, detail_ur, ticker_ur):
-    bg_img = fetch_image(item.get("image_url", ""))
-    if bg_img is None:
-        bg_img = Image.new("RGB", (CANVAS_W, CANVAS_H), (12, 24, 62))
-
-    bg = ImageOps.fit(bg_img, (CANVAS_W, CANVAS_H), method=Image.Resampling.LANCZOS)
-    bg = bg.filter(ImageFilter.GaussianBlur(radius=8))
-    canvas = bg.convert("RGBA")
-
-    # Side yellow/blue framing accents
-    overlay = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-    draw.rectangle([0, 0, 26, CANVAS_H], fill=YELLOW)
-    draw.rectangle([CANVAS_W - 26, 0, CANVAS_W, CANVAS_H], fill=YELLOW)
-    canvas = Image.alpha_composite(canvas, overlay)
-
-    # Top-left brand badge with yellow accent bar
-    brand_name = os.getenv("BRAND_NAME", "DAILY PAKISTAN UPDATE").strip()
-    canvas = draw_pill_with_text(
-        canvas,
-        rect=(42, 24, 430, 96),
-        text=brand_name,
-        fill_rgba=NAVY,
-        text_rgba=YELLOW,
-        border_rgba=YELLOW,
-        start_size=24,
-        min_size=16,
-        radius=16,
-    )
-
-    # Four structured pills — all text strictly bounded inside boxes
-    canvas = draw_pill_with_text(
-        canvas,
-        rect=(320, 112, 960, 252),
-        text=headline_ur,
-        fill_rgba=CRIMSON,
-        text_rgba=YELLOW,
-        border_rgba=YELLOW,
-        start_size=38,
-        min_size=20,
-        radius=28,
-    )
-    canvas = draw_pill_with_text(
-        canvas,
-        rect=(280, 272, 1000, 515),
-        text=detail_ur,
-        fill_rgba=NAVY,
-        text_rgba=WHITE,
-        border_rgba=YELLOW,
-        start_size=36,
-        min_size=20,
-        radius=28,
-    )
-    canvas = draw_pill_with_text(
-        canvas,
-        rect=(42, 542, 740, 692),
-        text=item["title"],
-        fill_rgba=CRIMSON,
-        text_rgba=YELLOW_SOFT,
-        border_rgba=YELLOW,
-        start_size=28,
-        min_size=16,
-        radius=26,
-    )
-    canvas = draw_pill_with_text(
-        canvas,
-        rect=(762, 542, 1238, 692),
-        text=ticker_ur,
-        fill_rgba=GREEN,
-        text_rgba=YELLOW,
-        border_rgba=YELLOW,
-        start_size=30,
-        min_size=18,
-        radius=26,
-    )
-
+    account_id = os.getenv("CF_ACCOUNT_ID", "").strip()
+    api_token = os.getenv("CF_API_TOKEN", "").strip()
     out_path = "news_card.jpg"
+
+    prompt = (
+        "1280x720 Pakistani TV breaking news thumbnail graphic, broadcast style. "
+        "Top-left badge: green and white Pakistan crescent flag icon with bold text 'Daily Pakistan Update'. "
+        "Left side: Pakistani official cutout portrait over a green flag glow, with a small red pill badge at bottom-left. "
+        "Right side: news collage with flags and subtle troops silhouette. "
+        "Center stack of 4 rounded brushed-edge cards with thin white/yellow outlines: "
+        "1) red brush banner with bold white Urdu headline, "
+        "2) bright yellow brush banner (#FFD400) with bold red/black Urdu subheadline, "
+        "3) dark navy box with crisp white Urdu summary, "
+        "4) bottom-left red card and bottom-right green card with white/yellow Urdu tickers. "
+        f"Topic context: {item['title']} ({item['source']}). "
+        "Clean connected Urdu Nastaliq calligraphy, high contrast, no gibberish boxes."
+    )
+
+    if account_id and api_token:
+        for model in (
+            "@cf/black-forest-labs/flux-1-schnell",
+            "@cf/bytedance/sdxl-lightning",
+        ):
+            try:
+                url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
+                resp = requests.post(
+                    url,
+                    headers={"Authorization": f"Bearer {api_token}"},
+                    json={"prompt": prompt, "width": 1280, "height": 720},
+                    timeout=60,
+                )
+                if resp.status_code == 200:
+                    content_type = resp.headers.get("Content-Type", "")
+                    if "image" in content_type:
+                        img = Image.open(BytesIO(resp.content)).convert("RGB")
+                    else:
+                        data = resp.json()
+                        b64 = (data.get("result") or {}).get("image", "")
+                        if not b64:
+                            continue
+                        img = Image.open(BytesIO(base64.b64decode(b64))).convert("RGB")
+                    img = ImageOps.fit(img, (CANVAS_W, CANVAS_H), method=Image.Resampling.LANCZOS)
+                    img.save(out_path, "JPEG", quality=92)
+                    print(f"Generated card via {model}")
+                    return out_path
+            except Exception as e:
+                print(f"CF image error ({model}): {e}")
+
+    # Fallback: keep your bounded yellow/navy/crimson/green card
+    bg_img = fetch_image(item.get("image_url", "")) or Image.new("RGB", (CANVAS_W, CANVAS_H), (12, 24, 62))
+    bg = ImageOps.fit(bg_img, (CANVAS_W, CANVAS_H), method=Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(radius=8))
+    canvas = bg.convert("RGBA")
+    canvas = draw_pill_with_text(canvas, (42, 24, 430, 96), "DAILY PAKISTAN UPDATE", NAVY, YELLOW, YELLOW, 24, 16, 16)
+    canvas = draw_pill_with_text(canvas, (320, 112, 960, 252), headline_ur, CRIMSON, YELLOW, YELLOW, 38, 20, 28)
+    canvas = draw_pill_with_text(canvas, (280, 272, 1000, 515), detail_ur, NAVY, WHITE, YELLOW, 36, 20, 28)
+    canvas = draw_pill_with_text(canvas, (42, 542, 740, 692), item["title"], CRIMSON, YELLOW_SOFT, YELLOW, 28, 16, 26)
+    canvas = draw_pill_with_text(canvas, (762, 542, 1238, 692), ticker_ur, GREEN, YELLOW, YELLOW, 30, 18, 26)
     canvas.convert("RGB").save(out_path, "JPEG", quality=92)
     return out_path
 
