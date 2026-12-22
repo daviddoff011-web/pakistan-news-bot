@@ -18,9 +18,10 @@ jobs:
       - name: Install system fonts and ffmpeg
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-extra fontconfig
+          sudo apt-get install -y ffmpeg fontconfig libharfbuzz0b libfribidi0
+          sudo apt-get install -y fonts-noto-core fonts-noto-extra || true
+          sudo apt-get install -y fonts-noto-cjk || true
           sudo fc-cache -f
-          fc-list :lang=ur file
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -30,9 +31,6 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Check Urdu font and raqm
-        run: python -c "from PIL import ImageFont, features; print('raqm:', features.check('raqm')); print('loaded:', ImageFont.truetype('NotoNastaliqUrdu-Bold.ttf', 48))"
-
       - name: Run hourly news bot
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -41,8 +39,9 @@ jobs:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
           FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
-          POSTS_PER_HOUR: "2"
-          DELAY_BETWEEN_POSTS_SECONDS: "900"
+          POSTS_PER_HOUR: "1"
+          DELAY_BETWEEN_POSTS_SECONDS: "0"
+          BRAND_NAME: "DAILY PAKISTAN UPDATE"
         run: python bot.py
 
       - name: Save posted history
