@@ -17,8 +17,12 @@ jobs:
 
       - name: Install system fonts and ffmpeg
         run: |
+
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-noto-core
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-extra fontconfig
+          sudo fc-cache -f
+          fc-list :lang=ur file
+
 
       - name: Set up Python
         uses: actions/setup-python@v5
