@@ -397,6 +397,15 @@ def fetch_unposted_articles(history):
     return articles
 
 
+def strip_emojis(text):
+    cleaned = re.sub(
+        r"[\uFE0E\uFE0F\u200D\u2600-\u27BF\U0001F000-\U0001FAFF▯□■▪▫【】『』]",
+        "",
+        text or "",
+    )
+    
+    return re.sub(r"\s+", " ", cleaned).strip()
+
 def apply_news_overlay(img, urdu_hook, urdu_sub=""):
     """Renders a 1080x1080 TV-style broadcast news graphic with dual Urdu cards."""
     W, H = 1080, 1080
