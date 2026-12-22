@@ -405,6 +405,82 @@ def strip_emojis(text):
     )
     
     return re.sub(r"\s+", " ", cleaned).strip()
+def draw_aligned_urdu_box(
+    draw,
+    text,
+    box,
+    base_size,
+    min_size,
+    max_lines,
+    align="center",
+    pad_x=36,
+    pad_y=22,
+    line_ratio=1.15,
+    y_bias=-6,
+    colors=((255, 255, 255, 255),),
+    shadow_color=(0, 0, 0, 220),
+    shadow_offset=(3, 3),
+):
+    x0, y0, x1, y1 = box
+    inner_w = max(40, (x1 - x0) - pad_x * 2)
+    inner_h = max(40, (y1 - y0) - pad_y * 2)
+
+    raw_text = " ".join(text) if isinstance(text, (list, tuple)) else (text or "")
+    cleaned = strip_emojis(raw_text)
+
+    chosen_font = load_urdu_font(base_size)
+    shaped_lines = []
+    line_boxes = []
+    step = int(base_size * line_ratio)
+
+    for size in range(base_size, min_size - 1, -2):
+        font = load_urdu_font(size)
+        wrapped = wrap_text_lines(draw, cleaned, font, inner_w)[:max_lines]
+        shaped = [shape_urdu(ln) for ln in wrapped if ln.strip()]
+        if not shaped:
+            shaped_lines, chosen_font, line_boxes = [], font, []
+            break
+
+        boxes = [draw.textbbox((0, 0), ln, font=font) for ln in shaped]
+        max_w = max((b[2] - b[0]) for b in boxes)
+        max_glyph_h = max((b[3] - b[1]) for b in boxes)
+        step = max(int(size * line_ratio), int(max_glyph_h * 1.05))
+        total_h = (len(shaped) - 1) * step + max_glyph_h
+
+        chosen_font = font
+        shaped_lines = shaped
+        line_boxes = boxes
+        if max_w <= inner_w and total_h <= inner_h:
+            break
+
+    if not shaped_lines:
+        return
+
+    first_b = line_boxes[0]
+    last_b = line_boxes[-1]
+    total_h = (len(shaped_lines) - 1) * step + (last_b[3] - last_b[1])
+
+    top_limit = y0 + pad_y - first_b[1]
+    bottom_limit = y1 - pad_y - last_b[3]
+    y = y0 + pad_y + max(0, (inner_h - total_h) // 2) + y_bias
+    y = max(top_limit, min(y, bottom_limit))
+
+    for idx, (shaped, bbox) in enumerate(zip(shaped_lines, line_boxes)):
+        lw = bbox[2] - bbox[0]
+        if align == "right":
+            x = (x1 - pad_x) - bbox[2]
+        else:
+            x = x0 + ((x1 - x0) - lw) // 2 - bbox[0]
+
+        x = max(x0 + pad_x - bbox[0], min(x, (x1 - pad_x) - bbox[2]))
+
+        is_last = idx == len(shaped_lines) - 1 and len(shaped_lines) > 1
+        fill = colors[-1] if (is_last and len(colors) > 1) else colors[0]
+
+        sx, sy = shadow_offset
+        draw.text((x + sx, y + sy), shaped, fill=shadow_color, font=chosen_font)
+        draw.text((x, y), shaped, fill=fill, font=chosen_font)
+        y += step
 
 def apply_news_overlay(img, urdu_hook, urdu_sub=""):
     """Renders a 1080x1080 TV-style broadcast news graphic with dual Urdu cards."""
@@ -514,32 +590,38 @@ def apply_news_overlay(img, urdu_hook, urdu_sub=""):
             y += step
 
     # Render Card 1 (blue box)
-    fit_and_draw_card(
+        draw_aligned_urdu_box(
+        draw,
         urdu_hook,
-        base_size=getattr(hook_font, "size", 74),
-        min_size=46,
-        max_lines=2,
         box=card1_box,
-        step_ratio=1.28,
-        y_bias=-10,
-        colors=[(255, 234, 20, 255)],
-        shadow_alpha=220,
+        base_size=74,
+        min_size=44,
+        max_lines=2,
+        align="center",
+        pad_x=44,
+        pad_y=24,
+        line_ratio=1.18,
+        y_bias=-8,
+        colors=((255, 234, 20, 255),),
     )
 
     # Render Card 2 (red box)
-    fit_and_draw_card(
+        draw_aligned_urdu_box(
+        draw,
         urdu_sub,
-        base_size=getattr(sub_font, "size", 56),
-        min_size=34,
-        max_lines=3,
         box=card2_box,
-        step_ratio=1.18,
-        y_bias=-14,
-        colors=[(255, 255, 255, 255), (255, 234, 20, 255)],
-        shadow_alpha=225,
+        base_size=56,
+        min_size=32,
+        max_lines=3,
+        align="center",
+        pad_x=42,
+        pad_y=22,
+        line_ratio=1.12,
+        y_bias=-10,
+        colors=((255, 255, 255, 255), (255, 234, 20, 255)),
     )
 
-    return canvas.convert("RGB")
+        return canvas.convert("RGB")
 
 
 def main():
