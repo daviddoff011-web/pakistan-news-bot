@@ -492,9 +492,10 @@ def apply_news_overlay(img, urdu_hook, urdu_sub=""):
     # Render Card 2 (white first line(s), yellow highlight on last line)
     sub_lines = wrap_text_lines(draw, strip_emojis(urdu_sub), sub_font, (card2_box[2] - card2_box[0]) - 72)
     shown_sub = [shape_urdu(ln) for ln in sub_lines[:3]]
-    sub_step = max(86, int(sub_font.size * 1.55))
+    card2_h = card2_box[3] - card2_box[1]
+    sub_step = min(86, max(62, (card2_h - 44) // max(1, len(shown_sub))))
     total_sub_h = len(shown_sub) * sub_step
-    y_sub = card2_box[1] + max(20, (card2_box[3] - card2_box[1] - total_sub_h) // 2)
+    y_sub = card2_box[1] + max(18, (card2_h - total_sub_h) // 2) - 6
     for idx, shaped in enumerate(shown_sub):
         bbox = draw.textbbox((0, 0), shaped, font=sub_font)
         x = (W - (bbox[2] - bbox[0])) // 2
