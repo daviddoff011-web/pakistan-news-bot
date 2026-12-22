@@ -17,12 +17,10 @@ jobs:
 
       - name: Install system fonts and ffmpeg
         run: |
-
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-extra fontconfig
           sudo fc-cache -f
           fc-list :lang=ur file
-
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -31,6 +29,9 @@ jobs:
 
       - name: Install dependencies
         run: pip install -r requirements.txt
+
+      - name: Check Urdu font and raqm
+        run: python -c "from PIL import ImageFont, features; print('raqm:', features.check('raqm')); print('loaded:', ImageFont.truetype('NotoNastaliqUrdu-Bold.ttf', 48))"
 
       - name: Run hourly news bot
         env:
