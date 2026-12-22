@@ -653,8 +653,8 @@ def apply_news_overlay(img, urdu_hook, urdu_sub=""):
             draw.text((x, y), shaped, fill=fill, font=chosen_font)
             y += step
 
-    urdu_hook_clean = re.sub(r"\*+", "", urdu_hook or "").strip()
-    urdu_sub_clean = re.sub(r"\*+", "", urdu_sub or "").strip()
+        urdu_hook_clean = re.sub(r"\*+", "", urdu_hook or "").strip()
+        urdu_sub_clean = re.sub(r"\*+", "", urdu_sub or "").strip()
 
     draw_aligned_urdu_box(
         draw, urdu_hook_clean, box=boxes["top_red"],
