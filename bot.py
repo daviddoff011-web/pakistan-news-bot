@@ -31,44 +31,36 @@ URDU_FONT_CACHE = {}
 LOGGED_URDU_FONTS = set()
 
 
-def load_urdu_font(size, bold=False):
-    key = (int(size), bool(bold))
+def load_urdu_font(size):
+    key = ("urdu", int(size))
     if key in URDU_FONT_CACHE:
         return URDU_FONT_CACHE[key]
 
     base_dir = os.path.dirname(os.path.abspath(__file__))
-    names = (
-        ["NotoNastaliqUrdu-Bold.ttf", "NotoNastaliqUrdu-Regular.ttf"]
-        if bold
-        else ["NotoNastaliqUrdu-Regular.ttf", "NotoNastaliqUrdu-Bold.ttf"]
-    )
-    search_dirs = [
-        base_dir,
-        os.path.join(base_dir, ".github"),
-        os.path.join(base_dir, ".github", "fonts"),
-        os.path.abspath(os.path.join(base_dir, "..", ".github")),
-        os.path.abspath(os.path.join(base_dir, "..", ".github", "fonts")),
-        "/usr/share/fonts/truetype/noto",
+    candidates = [
+        os.path.join(base_dir, "NotoNastaliqUrdu-Bold.ttf"),
+        os.path.join(base_dir, "NotoNastaliqUrdu-Regular.ttf"),
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansArabic-Regular.ttf",
     ]
-
-    for folder in search_dirs:
-        for name in names:
-            path = os.path.join(folder, name)
-            if os.path.exists(path) and os.path.getsize(path) > 10000:
-                try:
-                    font = ImageFont.truetype(path, int(size))
-                    URDU_FONT_CACHE[key] = font
-                    if path not in LOGGED_URDU_FONTS:
-                        LOGGED_URDU_FONTS.add(path)
-                        print(f"Loaded Urdu font: {path}")
-                    return font
-                except Exception:
-                    continue
+    for path in candidates:
+        if os.path.exists(path) and os.path.getsize(path) > 10000:
+            try:
+                font = ImageFont.truetype(path, int(size), layout_engine=ImageFont.Layout.RAQM)
+                URDU_FONT_CACHE[key] = font
+                if path not in LOGGED_URDU_FONTS:
+                    LOGGED_URDU_FONTS.add(path)
+                    print(f"Loaded Urdu font (RAQM): {path}")
+                return font
+            except Exception as e:
+                if path not in LOGGED_URDU_FONTS:
+                    LOGGED_URDU_FONTS.add(path)
+                    print(f"Urdu font failed ({path}): {e}")
 
     fallback = ImageFont.load_default()
     URDU_FONT_CACHE[key] = fallback
     return fallback
-
 
 def load_latin_font(size):
     candidates = [
