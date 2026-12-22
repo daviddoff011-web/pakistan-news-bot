@@ -476,33 +476,68 @@ def apply_news_overlay(img, urdu_hook, urdu_sub=""):
     hook_font = load_urdu_font(78)
     sub_font = load_urdu_font(56)
 
-    # Render Card 1 (centered bold yellow Urdu hook)
-    hook_lines = wrap_text_lines(draw, strip_emojis(urdu_hook), hook_font, (card1_box[2] - card1_box[0]) - 80)
-    shown_hook = [shape_urdu(ln) for ln in hook_lines[:2]]
-    hook_step = max(108, int(hook_font.size * 1.65))
-    total_hook_h = len(shown_hook) * hook_step
-    y_hook = card1_box[1] + max(24, (card1_box[3] - card1_box[1] - total_hook_h) // 2)
-    for shaped in shown_hook:
-        bbox = draw.textbbox((0, 0), shaped, font=hook_font)
-        x = (W - (bbox[2] - bbox[0])) // 2
-        draw.text((x + 4, y_hook + 4), shaped, fill=(0, 0, 0, 220), font=hook_font)
-        draw.text((x, y_hook), shaped, fill=(255, 234, 20, 255), font=hook_font)
-        y_hook += hook_step
+        # Helper to fit Nastaliq text strictly inside a rounded box
+    def fit_and_draw_card(lines, base_size, min_size, max_lines, box, step_ratio, y_bias, colors, shadow_alpha):
+        box_w = (box[2] - box[0]) - 96
+        box_h = (box[3] - box[1]) - 36
+        chosen_font = load_urdu_font(base_size)
+        shaped_lines = []
 
-    # Render Card 2 (white first line(s), yellow highlight on last line)
-    sub_lines = wrap_text_lines(draw, strip_emojis(urdu_sub), sub_font, (card2_box[2] - card2_box[0]) - 72)
-    shown_sub = [shape_urdu(ln) for ln in sub_lines[:3]]
-    card2_h = card2_box[3] - card2_box[1]
-    sub_step = min(86, max(62, (card2_h - 44) // max(1, len(shown_sub))))
-    total_sub_h = len(shown_sub) * sub_step
-    y_sub = card2_box[1] + max(18, (card2_h - total_sub_h) // 2) - 6
-    for idx, shaped in enumerate(shown_sub):
-        bbox = draw.textbbox((0, 0), shaped, font=sub_font)
-        x = (W - (bbox[2] - bbox[0])) // 2
-        fill = (255, 234, 20, 255) if idx == len(shown_sub) - 1 and len(shown_sub) > 1 else (255, 255, 255, 255)
-        draw.text((x + 3, y_sub + 3), shaped, fill=(0, 0, 0, 225), font=sub_font)
-        draw.text((x, y_sub), shaped, fill=fill, font=sub_font)
-        y_sub += sub_step
+        for size in range(base_size, min_size - 1, -4):
+            test_font = load_urdu_font(size)
+            raw_text = " ".join(lines) if isinstance(lines, (list, tuple)) else lines
+            wrapped = wrap_text_lines(draw, strip_emojis(raw_text), test_font, box_w)[:max_lines]
+            shaped = [shape_urdu(ln) for ln in wrapped]
+            step = max(48, int(size * step_ratio))
+            total_h = len(shaped) * step
+            max_line_w = max((draw.textbbox((0, 0), s, font=test_font)[2] - draw.textbbox((0, 0), s, font=test_font)[0]) for s in shaped) if shaped else 0
+            chosen_font = test_font
+            shaped_lines = shaped
+            if total_h <= box_h and max_line_w <= box_w:
+                break
+
+        step = max(48, int(chosen_font.size * step_ratio))
+        if len(shaped_lines) * step > box_h and shaped_lines:
+            step = max(42, box_h // len(shaped_lines))
+        total_h = len(shaped_lines) * step
+        y = box[1] + max(16, (box[3] - box[1] - total_h) // 2) + y_bias
+        max_y = box[3] - int(chosen_font.size * 1.15)
+        y = min(y, max(box[1] + 14, max_y - (len(shaped_lines) - 1) * step))
+
+        for idx, shaped in enumerate(shaped_lines):
+            bbox = draw.textbbox((0, 0), shaped, font=chosen_font)
+            line_w = bbox[2] - bbox[0]
+            x = box[0] + max(36, ((box[2] - box[0]) - line_w) // 2)
+            fill = colors[-1] if (idx == len(shaped_lines) - 1 and len(shaped_lines) > 1 and len(colors) > 1) else colors[0]
+            draw.text((x + 3, y + 3), shaped, fill=(0, 0, 0, shadow_alpha), font=chosen_font)
+            draw.text((x, y), shaped, fill=fill, font=chosen_font)
+            y += step
+
+    # Render Card 1 (blue box)
+    fit_and_draw_card(
+        urdu_hook,
+        base_size=getattr(hook_font, "size", 74),
+        min_size=46,
+        max_lines=2,
+        box=card1_box,
+        step_ratio=1.28,
+        y_bias=-10,
+        colors=[(255, 234, 20, 255)],
+        shadow_alpha=220,
+    )
+
+    # Render Card 2 (red box)
+    fit_and_draw_card(
+        urdu_sub,
+        base_size=getattr(sub_font, "size", 56),
+        min_size=34,
+        max_lines=3,
+        box=card2_box,
+        step_ratio=1.18,
+        y_bias=-14,
+        colors=[(255, 255, 255, 255), (255, 234, 20, 255)],
+        shadow_alpha=225,
+    )
 
     return canvas.convert("RGB")
 
