@@ -28,43 +28,7 @@ except ImportError:
     HAS_BIDI = False
 
 URDU_FONT_CACHE = {}
-FONT_DOWNLOAD_ATTEMPTED = False
-
-NOTO_URDU_URLS = [
-    "https://github.com/google/fonts/raw/main/ofl/notonastaliqurdu/NotoNastaliqUrdu%5Bwght%5D.ttf",
-    "https://github.com/notofonts/noto-fonts/raw/main/hinted/ttf/NotoNastaliqUrdu/NotoNastaliqUrdu-Regular.ttf",
-]
-
-
-def _ensure_urdu_font_file():
-    global FONT_DOWNLOAD_ATTEMPTED
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    candidates = [
-        os.path.join(base_dir, "NotoNastaliqUrdu-Regular.ttf"),
-        os.path.join(base_dir, "NotoNastaliqUrdu-Bold.ttf"),
-        os.path.join(base_dir, "NotoNastaliqUrdu[wght].ttf"),
-        "/tmp/NotoNastaliqUrdu-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoNastaliqUrdu-Regular.ttf",
-        "/usr/share/fonts/opentype/noto/NotoNastaliqUrdu-Regular.ttf",
-    ]
-    for path in candidates:
-        if os.path.exists(path) and os.path.getsize(path) > 10000:
-            return path
-
-    if not FONT_DOWNLOAD_ATTEMPTED:
-        FONT_DOWNLOAD_ATTEMPTED = True
-        for url in NOTO_URDU_URLS:
-            try:
-                resp = requests.get(url, timeout=20)
-                if resp.ok and len(resp.content) > 50000:
-                    target = "/tmp/NotoNastaliqUrdu-Regular.ttf"
-                    with open(target, "wb") as f:
-                        f.write(resp.content)
-                    print(f"Downloaded Urdu font to {target}")
-                    return target
-            except Exception as e:
-                print(f"Urdu font download failed ({url}): {e}")
-    return None
+LOGGED_URDU_FONTS = set()
 
 
 def load_urdu_font(size, bold=False):
@@ -74,23 +38,31 @@ def load_urdu_font(size, bold=False):
 
     base_dir = os.path.dirname(os.path.abspath(__file__))
     names = (
-        ["NotoNastaliqUrdu-Bold.ttf", "NotoNastaliqUrdu-Regular.ttf", "NotoNastaliqUrdu[wght].ttf"]
+        ["NotoNastaliqUrdu-Bold.ttf", "NotoNastaliqUrdu-Regular.ttf"]
         if bold
-        else ["NotoNastaliqUrdu-Regular.ttf", "NotoNastaliqUrdu-Bold.ttf", "NotoNastaliqUrdu[wght].ttf"]
+        else ["NotoNastaliqUrdu-Regular.ttf", "NotoNastaliqUrdu-Bold.ttf"]
     )
-    paths = [os.path.join(base_dir, n) for n in names]
-    ensured = _ensure_urdu_font_file()
-    if ensured:
-        paths.append(ensured)
+    search_dirs = [
+        base_dir,
+        os.path.join(base_dir, ".github"),
+        os.path.join(base_dir, ".github", "fonts"),
+        os.path.abspath(os.path.join(base_dir, "..", ".github")),
+        os.path.abspath(os.path.join(base_dir, "..", ".github", "fonts")),
+    ]
 
-    for path in paths:
-        if os.path.exists(path):
-            try:
-                font = ImageFont.truetype(path, int(size))
-                URDU_FONT_CACHE[key] = font
-                return font
-            except Exception:
-                continue
+    for folder in search_dirs:
+        for name in names:
+            path = os.path.join(folder, name)
+            if os.path.exists(path) and os.path.getsize(path) > 10000:
+                try:
+                    font = ImageFont.truetype(path, int(size))
+                    URDU_FONT_CACHE[key] = font
+                    if path not in LOGGED_URDU_FONTS:
+                        LOGGED_URDU_FONTS.add(path)
+                        print(f"Loaded Urdu font: {path}")
+                    return font
+                except Exception:
+                    continue
 
     fallback = ImageFont.load_default()
     URDU_FONT_CACHE[key] = fallback
@@ -144,6 +116,20 @@ def shape_urdu(text, for_draw=False):
     return shaped
 
 
+def draw_rounded_card(base_rgba, box, fill, border_fill, radius=56, border_w=10):
+    x0, y0, x1, y1 = box
+    layer = Image.new("RGBA", base_rgba.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    d.rounded_rectangle([x0, y0, x1, y1], radius=radius, fill=fill)
+    d.rounded_rectangle(
+        [x0, y0, x1, y1],
+        radius=radius,
+        outline=border_fill,
+        width=border_w,
+    )
+    return Image.alpha_composite(base_rgba, layer)
+
+
 def wrap_text_lines(draw, text, font, max_w):
     words = strip_emojis(text or "").split()
     if not words:
@@ -165,6 +151,7 @@ def wrap_text_lines(draw, text, font, max_w):
 
 
 def split_urdu_cards(urdu_text, fallback_title):
+    """Extracts a punchy Urdu hook and 1-2 sentence detail line from the generated Urdu post."""
     raw_lines = [
         ln.strip()
         for ln in (urdu_text or "").splitlines()
@@ -189,6 +176,54 @@ def split_urdu_cards(urdu_text, fallback_title):
     if len(body) > 110:
         body = body[:107].rsplit(" ", 1)[0]
     return hook or "اہم خبر!", body
+
+
+def get_original_article_image(entry, article_url):
+    """Tries to download the real photo from the RSS entry or the article's og:image tag."""
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    img_url = None
+
+    if getattr(entry, "media_content", None):
+        img_url = entry.media_content[0].get("url")
+    elif getattr(entry, "media_thumbnail", None):
+        img_url = entry.media_thumbnail[0].get("url")
+    elif getattr(entry, "enclosures", None):
+        for enc in entry.enclosures:
+            if enc.get("type", "").startswith("image/"):
+                img_url = enc.get("href") or enc.get("url")
+                break
+
+    if not img_url and article_url:
+        try:
+            r = requests.get(article_url, headers=headers, timeout=10)
+            if r.ok:
+                m = re.search(
+                    r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+                    r.text,
+                    re.I,
+                )
+                if not m:
+                    m = re.search(
+                        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+                        r.text,
+                        re.I,
+                    )
+                if m:
+                    img_url = urljoin(article_url, m.group(1))
+        except Exception as e:
+            print(f"og:image fetch failed: {e}")
+
+    if img_url:
+        try:
+            img_resp = requests.get(img_url, headers=headers, timeout=12)
+            if img_resp.ok:
+                img = Image.open(BytesIO(img_resp.content)).convert("RGB")
+                if img.width >= 300 and img.height >= 200:
+                    return img
+        except Exception as e:
+            print(f"Original image download failed: {e}")
+
+    return None
 
 
 # Load environment variables from GitHub Secrets
@@ -438,7 +473,7 @@ def build_faceoff_canvas(
 
     if bg_img is not None:
         bg = _crop_portrait(bg_img, (width, height), focus_y=0.45).filter(
-            ImageFilter.GaussianBlur(radius=4)
+            ImageFilter.GaussianBlur(radius=2)
         )
         canvas.alpha_composite(bg)
 
@@ -606,59 +641,27 @@ def apply_news_overlay(img, urdu_hook, urdu_sub=""):
     urdu_sub_clean = re.sub(r"\*+", "", urdu_sub or "").strip()
 
     draw_aligned_urdu_box(
-        draw,
-        urdu_hook_clean,
-        box=boxes["top_red"],
-        base_size=56,
-        min_size=34,
-        max_lines=2,
-        align="center",
-        pad_x=32,
-        pad_y=16,
-        line_ratio=1.25,
-        y_bias=-4,
+        draw, urdu_hook_clean, box=boxes["top_red"],
+        base_size=56, min_size=34, max_lines=2, align="center",
+        pad_x=32, pad_y=16, line_ratio=1.25, y_bias=-4,
         colors=((255, 234, 20, 255),),
     )
     draw_aligned_urdu_box(
-        draw,
-        urdu_sub_clean,
-        box=boxes["mid_navy"],
-        base_size=48,
-        min_size=30,
-        max_lines=2,
-        align="center",
-        pad_x=36,
-        pad_y=18,
-        line_ratio=1.25,
-        y_bias=-4,
+        draw, urdu_sub_clean, box=boxes["mid_navy"],
+        base_size=48, min_size=30, max_lines=2, align="center",
+        pad_x=36, pad_y=18, line_ratio=1.25, y_bias=-4,
         colors=((255, 234, 20, 255),),
     )
     draw_aligned_urdu_box(
-        draw,
-        urdu_sub_clean,
-        box=boxes["bot_red"],
-        base_size=40,
-        min_size=26,
-        max_lines=2,
-        align="center",
-        pad_x=24,
-        pad_y=12,
-        line_ratio=1.20,
-        y_bias=-2,
+        draw, urdu_sub_clean, box=boxes["bot_red"],
+        base_size=40, min_size=26, max_lines=2, align="center",
+        pad_x=24, pad_y=12, line_ratio=1.20, y_bias=-2,
         colors=((255, 255, 255, 255),),
     )
     draw_aligned_urdu_box(
-        draw,
-        urdu_hook_clean,
-        box=boxes["bot_green"],
-        base_size=38,
-        min_size=26,
-        max_lines=2,
-        align="center",
-        pad_x=24,
-        pad_y=12,
-        line_ratio=1.20,
-        y_bias=-2,
+        draw, urdu_hook_clean, box=boxes["bot_green"],
+        base_size=38, min_size=26, max_lines=2, align="center",
+        pad_x=24, pad_y=12, line_ratio=1.20, y_bias=-2,
         colors=((255, 255, 255, 255),),
     )
     return canvas.convert("RGB")
