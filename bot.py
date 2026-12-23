@@ -462,14 +462,13 @@ def generate_clean_photo(item):
             except Exception as e:
                 print(f"CF image exception ({model}): {e}")
 
-print("Using RSS / og:image / free fallback photo.")
-return (
-    fetch_image(item.get("image_url", ""))
-    or scrape_og_image(item.get("link", ""))
-    or fetch_pollinations_photo(photo_prompt)
-    or Image.new("RGB", (CANVAS_W, CANVAS_H), (12, 24, 62))
-)
-
+    print("Using RSS / og:image / free fallback photo.")
+    return (
+        fetch_image(item.get("image_url", ""))
+        or scrape_og_image(item.get("link", ""))
+        or fetch_pollinations_photo(photo_prompt)
+        or Image.new("RGB", (CANVAS_W, CANVAS_H), (12, 24, 62))
+    )
 def build_broadcast_card(item, headline_ur, detail_ur, ticker_ur):
     out_path = "news_card.jpg"
     bg_img = generate_clean_photo(item)
