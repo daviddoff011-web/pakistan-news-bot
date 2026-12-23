@@ -469,6 +469,25 @@ def generate_clean_photo(item):
         or fetch_pollinations_photo(photo_prompt)
         or Image.new("RGB", (CANVAS_W, CANVAS_H), (12, 24, 62))
     )
+    def draw_top_left_brand_badge(canvas, label="DAILY PAKISTAN UPDATE"):
+    overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    prefer_ur = has_urdu_script(label)
+    font = load_font(24, prefer_urdu=prefer_ur)
+    shaped = shape_text(label, prefer_urdu=prefer_ur)
+    tw, th = measure_text(draw, shaped, font)
+
+    x1, y1 = 28, 28
+    pad_x, pad_y = 18, 10
+    draw.rounded_rectangle(
+        [x1, y1, x1 + tw + pad_x * 2, y1 + th + pad_y * 2],
+        radius=10,
+        fill=(10, 28, 86, 235),
+        outline=YELLOW,
+        width=2,
+    )
+    draw.text((x1 + pad_x, y1 + pad_y - 1), shaped, font=font, fill=WHITE)
+    return Image.alpha_composite(canvas, overlay)
 def build_broadcast_card(item, headline_ur, detail_ur, ticker_ur):
     out_path = "news_card.jpg"
     bg_img = generate_clean_photo(item)
