@@ -30,11 +30,11 @@ except ImportError:
 def get_working_urdu_font_path():
     repo_dir = os.path.dirname(os.path.abspath(__file__))
     candidates = [
-        os.path.join(repo_dir, "NotoNastaliqUrdu-Regular.ttf"),
-        os.path.join(repo_dir, "NotoNastaliqUrdu-Bold.ttf"),
+        "/tmp/urdu_fonts/NotoNaskhArabic-Regular.ttf",
+        "/tmp/urdu_fonts/ScheherazadeNew-Regular.ttf",
+        "/tmp/urdu_font.ttf",
         "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
         "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
-        "/tmp/urdu_font.ttf",
     ]
     for p in candidates:
         if os.path.exists(p) and os.path.getsize(p) > 50000:
