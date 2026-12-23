@@ -364,7 +364,26 @@ def parse_json_urdu(raw_text):
         return None
     return None
 
-
+def translate_en_to_ur_free(text: str) -> str:
+    text = (text or "").strip()
+    if not text:
+        return ""
+    try:
+        resp = requests.get(
+            "https://api.mymemory.translated.net/get",
+            params={"q": text[:450], "langpair": "en|ur"},
+            timeout=15,
+        )
+        if resp.status_code == 200:
+            translated = (
+                (resp.json().get("responseData") or {}).get("translatedText") or ""
+            ).strip()
+            if translated and "MYMEMORY WARNING" not in translated.upper():
+                return translated
+    except Exception:
+        pass
+    return ""
+    
 def draft_urdu_copy(item):
     prompt = (
         "Write strictly in natural Pakistani Urdu script (NO English words). "
@@ -378,17 +397,18 @@ def draft_urdu_copy(item):
 
     # 1) Try Gemini API
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    gemini_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
     if gemini_key:
         try:
             resp = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_key}",
+                f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent?key={gemini_key}",
                 json={"contents": [{"parts": [{"text": prompt}]}]},
                 timeout=25,
             )
             if resp.status_code == 200:
                 raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
                 parsed = parse_json_urdu(raw)
-                if parsed:
+                if parsed and has_urdu_script(str(parsed[0])) and has_urdu_script(str(parsed[1])):
                     return parsed
             else:
                 print(f"Gemini error: {resp.status_code} {resp.text[:200]}")
