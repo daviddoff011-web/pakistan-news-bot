@@ -441,6 +441,36 @@ def draft_urdu_copy(item):
 
     return "پاکستان اہم خبر", item["title"][:120], "تازہ ترین"
 
+def scrape_og_image(url: str):
+    url = (url or "").strip()
+    if not url:
+        return None
+    try:
+        resp = requests.get(
+            url,
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=12,
+        )
+        if resp.status_code != 200 or not resp.text:
+            return None
+        html = resp.text[:250000]
+        for pat in (
+            r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+            r'<meta[^>]+name=["\']twitter:image["\'][^>]+content=["\']([^"\']+)["\']',
+        ):
+            m = re.search(pat, html, re.IGNORECASE)
+            if m:
+                img_url = m.group(1).strip()
+                if img_url.startswith("//"):
+                    img_url = "https:" + img_url
+                img = fetch_image(img_url)
+                if img is not None:
+                    return img
+    except Exception:
+        pass
+    return None
+
 
 def generate_clean_photo(item):
     account_id = os.getenv("CF_ACCOUNT_ID", "").strip()
