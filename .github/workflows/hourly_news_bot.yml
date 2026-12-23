@@ -20,8 +20,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg fontconfig libharfbuzz0b libfribidi0
           sudo apt-get install -y fonts-noto-core fonts-noto-extra || true
-          sudo apt-get install -y fonts-noto-cjk || true
+          mkdir -p /tmp/urdu_fonts
+          curl -fsSL "https://github.com/google/fonts/raw/main/ofl/notonaskharabic/static/NotoNaskhArabic-Regular.ttf" -o /tmp/urdu_fonts/NotoNaskhArabic-Regular.ttf || true
+          curl -fsSL "https://github.com/google/fonts/raw/main/ofl/scheherazadenew/ScheherazadeNew-Regular.ttf" -o /tmp/urdu_fonts/ScheherazadeNew-Regular.ttf || true
+          ls -lh /tmp/urdu_fonts
           sudo fc-cache -f
+          fc-list :lang=ur || true
 
       - name: Set up Python
         uses: actions/setup-python@v5
