@@ -389,19 +389,21 @@ def fetch_news_items():
 
 
 def draft_urdu_copy(item):
-    fallback_headline = f"پاکستان اہم خبر: {item['source']}"
+    fallback_headline = "پاکستان اہم خبر"
     fallback_sub = item["title"][:120]
-    fallback_tag = f"بریکنگ • {item['source']}"
+    fallback_tag = "تازہ ترین"
 
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         return fallback_headline, fallback_sub, fallback_tag
 
     prompt = (
-        "Translate and condense this important Pakistan news into concise Urdu broadcast card text.\n"
+        "Write strictly in Urdu script. Do NOT mention any news channel, website, or source name.\n"
         "Return strict JSON with keys: headline, detail, ticker.\n"
-        "Keep each value short (max 8-12 words) and strictly Urdu script.\n"
-        f"Source: {item['source']}\nTitle: {item['title']}\nSummary: {item['summary']}"
+        "headline: concise Urdu headline suitable for 3-4 lines on the image.\n"
+        "detail: clear, explained Urdu brief of the news (2-4 sentences).\n"
+        "ticker: short Urdu tag like تازہ ترین.\n"
+        f"Title: {item['title']}\nSummary: {item['summary']}"
     )
     try:
         resp = requests.post(
@@ -430,17 +432,10 @@ def build_broadcast_card(item, headline_ur, detail_ur, ticker_ur):
     out_path = "news_card.jpg"
 
     prompt = (
-        "1280x720 Pakistani TV breaking news thumbnail graphic, broadcast style. "
-        "Top-left badge: green and white Pakistan crescent flag icon with bold text 'Daily Pakistan Update'. "
-        "Left side: Pakistani official cutout portrait over a green flag glow, with a small red pill badge at bottom-left. "
-        "Right side: news collage with flags and subtle troops silhouette. "
-        "Center stack of 4 rounded brushed-edge cards with thin white/yellow outlines: "
-        "1) red brush banner with bold white Urdu headline, "
-        "2) bright yellow brush banner (#FFD400) with bold red/black Urdu subheadline, "
-        "3) dark navy box with crisp white Urdu summary, "
-        "4) bottom-left red card and bottom-right green card with white/yellow Urdu tickers. "
-        f"Topic context: {item['title']} ({item['source']}). "
-        "Clean connected Urdu Nastaliq calligraphy, high contrast, no gibberish boxes."
+        "1280x720 clean Pakistani news background graphic, broadcast style. "
+        "Subtle blurred newsroom and Pakistan theme background, high contrast, dark vignette. "
+        "No text, no banners, no red or green pills, no watermarks, no logos, no source names. "
+        f"Topic context: {item['title']}."
     )
 
     if account_id and api_token:
@@ -543,7 +538,7 @@ def main():
     headline_ur, detail_ur, ticker_ur = draft_urdu_copy(chosen)
     card_path = build_broadcast_card(chosen, headline_ur, detail_ur, ticker_ur)
 
-    caption = f"{headline_ur}\n\n{detail_ur}\n\nSource: {chosen['source']}\n{chosen['link']}"
+    caption = f"{headline_ur}\n\n{detail_ur}\n\n#پاکستان #تازہ_ترین_خبریں"
     posted = post_to_facebook(card_path, caption)
     if posted or not os.getenv("FB_PAGE_ACCESS_TOKEN"):
         history["posted_ids"] = (history["posted_ids"] + [chosen["id"]])[-300:]
