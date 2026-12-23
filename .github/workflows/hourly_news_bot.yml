@@ -46,6 +46,7 @@ jobs:
           POSTS_PER_HOUR: "1"
           DELAY_BETWEEN_POSTS_SECONDS: "0"
           BRAND_NAME: "DAILY PAKISTAN UPDATE"
+          FORCE_POST: "1"
         run: python bot.py
 
       - name: Save posted history
