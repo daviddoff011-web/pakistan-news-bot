@@ -461,9 +461,9 @@ def build_broadcast_card(item, headline_ur, detail_ur, ticker_ur):
                         if not b64:
                             continue
                         img = Image.open(BytesIO(base64.b64decode(b64))).convert("RGB")
-                    img = ImageOps.fit(img, (CANVAS_W, CANVAS_H), method=Image.Resampling.LANCZOS)
-                    img.save(out_path, "JPEG", quality=92)
-                    print(f"Generated card via {model}")
+                    canvas = ImageOps.fit(img, (CANVAS_W, CANVAS_H), method=Image.Resampling.LANCZOS).convert("RGBA")
+                    canvas = draw_pill_with_text(canvas, (140, 140, 1140, 580), headline_ur, NAVY, YELLOW, YELLOW, 46, 28, 36)
+                    canvas.convert("RGB").save(out_path, "JPEG", quality=92)
                     return out_path
             except Exception as e:
                 print(f"CF image error ({model}): {e}")
@@ -472,11 +472,7 @@ def build_broadcast_card(item, headline_ur, detail_ur, ticker_ur):
     bg_img = fetch_image(item.get("image_url", "")) or Image.new("RGB", (CANVAS_W, CANVAS_H), (12, 24, 62))
     bg = ImageOps.fit(bg_img, (CANVAS_W, CANVAS_H), method=Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(radius=8))
     canvas = bg.convert("RGBA")
-    canvas = draw_pill_with_text(canvas, (42, 24, 430, 96), "DAILY PAKISTAN UPDATE", NAVY, YELLOW, YELLOW, 24, 16, 16)
-    canvas = draw_pill_with_text(canvas, (320, 112, 960, 252), headline_ur, CRIMSON, YELLOW, YELLOW, 38, 20, 28)
-    canvas = draw_pill_with_text(canvas, (280, 272, 1000, 515), detail_ur, NAVY, WHITE, YELLOW, 36, 20, 28)
-    canvas = draw_pill_with_text(canvas, (42, 542, 740, 692), item["title"], CRIMSON, YELLOW_SOFT, YELLOW, 28, 16, 26)
-    canvas = draw_pill_with_text(canvas, (762, 542, 1238, 692), ticker_ur, GREEN, YELLOW, YELLOW, 30, 18, 26)
+    canvas = draw_pill_with_text(canvas, (140, 140, 1140, 580), headline_ur, NAVY, YELLOW, YELLOW, 46, 28, 36)
     canvas.convert("RGB").save(out_path, "JPEG", quality=92)
     return out_path
 
