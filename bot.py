@@ -473,11 +473,15 @@ def build_broadcast_card(item, headline_ur, detail_ur, ticker_ur):
             except Exception as e:
                 print(f"CF image error ({model}): {e}")
 
-    # Fallback: keep your bounded yellow/navy/crimson/green card
+    # Fallback: clean photo + bottom dark gradient (no heavy box)
     bg_img = fetch_image(item.get("image_url", "")) or Image.new("RGB", (CANVAS_W, CANVAS_H), (12, 24, 62))
-    bg = ImageOps.fit(bg_img, (CANVAS_W, CANVAS_H), method=Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(radius=8))
-    canvas = bg.convert("RGBA")
-    canvas = draw_pill_with_text(canvas, (140, 140, 1140, 580), headline_ur, NAVY, YELLOW, YELLOW, 46, 28, 36)
+    canvas = ImageOps.fit(bg_img, (CANVAS_W, CANVAS_H), method=Image.Resampling.LANCZOS).convert("RGBA")
+    overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    for y in range(int(CANVAS_H * 0.45), CANVAS_H):
+        alpha = max(0, min(255, int(225 * ((y - CANVAS_H * 0.45) / (CANVAS_H * 0.55)))))
+        draw.line([(0, y), (CANVAS_W, y)], fill=(6, 12, 24, alpha))
+    canvas = Image.alpha_composite(canvas, overlay)
     canvas.convert("RGB").save(out_path, "JPEG", quality=92)
     return out_path
 
