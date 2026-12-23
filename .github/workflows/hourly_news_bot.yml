@@ -24,6 +24,7 @@ jobs:
           curl -fsSL "https://github.com/google/fonts/raw/main/ofl/notonaskharabic/static/NotoNaskhArabic-Regular.ttf" -o /tmp/urdu_fonts/NotoNaskhArabic-Regular.ttf || true
           curl -fsSL "https://github.com/google/fonts/raw/main/ofl/scheherazadenew/ScheherazadeNew-Regular.ttf" -o /tmp/urdu_fonts/ScheherazadeNew-Regular.ttf || true
           ls -lh /tmp/urdu_fonts
+          head -c 16 /tmp/urdu_fonts/*.ttf | od -tx1 || true
           sudo fc-cache -f
           fc-list :lang=ur || true
 
