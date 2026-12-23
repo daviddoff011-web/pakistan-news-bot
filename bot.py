@@ -432,10 +432,10 @@ def build_broadcast_card(item, headline_ur, detail_ur, ticker_ur):
     out_path = "news_card.jpg"
 
     prompt = (
-        "1280x720 clean Pakistani news background graphic, broadcast style. "
-        "Subtle blurred newsroom and Pakistan theme background, high contrast, dark vignette. "
-        "No text, no banners, no red or green pills, no watermarks, no logos, no source names. "
-        f"Topic context: {item['title']}."
+        "Vertical or square Pakistani Urdu news graphic, dark gradient fade at bottom, no channel logo, no watermark, no source name. "
+        "Top half: sharp news photo related to the topic. "
+        "Bottom/center: bold connected Nastaliq Urdu headline in white and bright yellow with subtle glow, no heavy border box. "
+        f"Topic: {item['title']}."
     )
 
     if account_id and api_token:
@@ -462,7 +462,12 @@ def build_broadcast_card(item, headline_ur, detail_ur, ticker_ur):
                             continue
                         img = Image.open(BytesIO(base64.b64decode(b64))).convert("RGB")
                     canvas = ImageOps.fit(img, (CANVAS_W, CANVAS_H), method=Image.Resampling.LANCZOS).convert("RGBA")
-                    canvas = draw_pill_with_text(canvas, (140, 140, 1140, 580), headline_ur, NAVY, YELLOW, YELLOW, 46, 28, 36)
+                    overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+                    draw = ImageDraw.Draw(overlay)
+                    for y in range(int(CANVAS_H * 0.45), CANVAS_H):
+                        alpha = max(0, min(255, int(220 * ((y - CANVAS_H * 0.45) / (CANVAS_H * 0.55)))))
+                        draw.line([(0, y), (CANVAS_W, y)], fill=(6, 12, 24, alpha))
+                    canvas = Image.alpha_composite(canvas, overlay)
                     canvas.convert("RGB").save(out_path, "JPEG", quality=92)
                     return out_path
             except Exception as e:
