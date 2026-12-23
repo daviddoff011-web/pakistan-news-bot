@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import os
@@ -9,11 +10,10 @@ from urllib.parse import urljoin
 import feedparser
 import requests
 from bs4 import BeautifulSoup
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps, features
 
 try:
     import arabic_reshaper
-
     HAS_ARABIC_RESHAPER = True
 except ImportError:
     arabic_reshaper = None
@@ -21,54 +21,22 @@ except ImportError:
 
 try:
     from bidi.algorithm import get_display
-
     HAS_BIDI = True
 except ImportError:
     get_display = None
     HAS_BIDI = False
 
-def get_working_urdu_font_path():
-    repo_dir = os.path.dirname(os.path.abspath(__file__))
-    candidates = [
-        "/tmp/urdu_fonts/NotoNaskhArabic-Regular.ttf",
-        "/tmp/urdu_fonts/ScheherazadeNew-Regular.ttf",
-        "/tmp/urdu_font.ttf",
-        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
-    ]
-    for p in candidates:
-        if os.path.exists(p) and os.path.getsize(p) > 50000:
-            return p
-
-    urls = [
-        "https://github.com/google/fonts/raw/main/ofl/notonaskharabic/static/NotoNaskhArabic-Regular.ttf",
-        "https://github.com/google/fonts/raw/main/ofl/scheherazadenew/ScheherazadeNew-Regular.ttf",
-    ]
-    for u in urls:
-        try:
-            r = requests.get(u, timeout=20)
-            if r.status_code == 200 and len(r.content) > 50000:
-                with open("/tmp/urdu_font.ttf", "wb") as f:
-                    f.write(r.content)
-                return "/tmp/urdu_font.ttf"
-        except Exception as e:
-            print(f"Font download failed ({u}): {e}")
-        return None
-
-CANVAS_W = 1280
-CANVAS_H = 720
+CANVAS_W = 1080
+CANVAS_H = 1080
 
 YELLOW = (255, 212, 0, 255)
-YELLOW_SOFT = (255, 232, 102, 255)
-NAVY = (10, 28, 86, 255)
-CRIMSON = (176, 16, 24, 255)
-GREEN = (16, 108, 38, 255)
-DARK = (14, 18, 28, 255)
 WHITE = (255, 255, 255, 255)
+RED_ACCENT = (200, 24, 34, 255)
 
 HISTORY_FILE = "posted_history.json"
 FONT_CACHE = {}
 LOGGED_FONTS = set()
+RAQM_AVAILABLE = bool(features.check("raqm"))
 
 RSS_SOURCES = [
     ("ARY News", "https://arynews.tv/feed/"),
@@ -82,27 +50,17 @@ RSS_SOURCES = [
 PAKISTAN_IMPORTANT_KEYWORDS = [
     "pakistan", "islamabad", "lahore", "karachi", "peshawar", "quetta", "multan",
     "faisalabad", "rawalpindi", "sindh", "punjab", "kpk", "balochistan",
-    "imf", "sbp", "state bank", " rupee", "pkr", "psx", "kse-100", "budget",
-    "prime minister", "shehbaz", "asif zardari", "army chief", "isca", "supreme court",
-    "parliament", "assembly", "election", "cabinet", "petroleum", "fuel", "tariff",
-    "electricity", "nepra", "ográ", "border", "afghanistan", "india", "china", "cpec",
-    "flood", "earthquake", "weather", "pm d", "national assembly", "senate",
+    "imf", "sbp", "state bank", "rupee", "pkr", "psx", "kse-100", "budget",
+    "prime minister", "shehbaz", "asif zardari", "army chief", "supreme court",
+    "parliament", "assembly", "election", "cabinet", "petroleum", "petrol", "diesel",
+    "fuel", "tariff", "electricity", "nepra", "ogra", "border", "afghanistan",
+    "india", "china", "cpec", "flood", "earthquake", "weather", "national assembly",
+    "senate", "پاکستان", "اسلام آباد", "لاہور", "کراچی", "پیٹرول", "ڈیزل",
 ]
 
 EXCLUDE_KEYWORDS = [
     "horoscope", "zodiac", "astrology", "celebrity", "gossip", "kardashian",
     "kendall", "bieber", "movie review", "box office", "fashion", "recipe",
-]
-
-FONT_DOWNLOAD_URLS = [
-    (
-        "NotoNastaliqUrdu-Regular.ttf",
-        "https://github.com/google/fonts/raw/main/ofl/notonastaliqurdu/NotoNastaliqUrdu%5Bwght%5D.ttf",
-    ),
-    (
-        "NotoNaskhArabic-Regular.ttf",
-        "https://github.com/google/fonts/raw/main/ofl/notonaskharabic/NotoNaskhArabic%5Bwght%5D.ttf",
-    ),
 ]
 
 
@@ -111,80 +69,85 @@ def has_urdu_script(text):
 
 
 def is_valid_font_file(path):
-    if not os.path.exists(path) or os.path.getsize(path) < 20000:
+    if not path or not os.path.exists(path) or os.path.getsize(path) < 30000:
         return False
     try:
         with open(path, "rb") as f:
             header = f.read(4)
-        return header in (b"\x00\x01\x00\x00", b"OTTO", b"true", b"typ1", b"wOFF", b"wOF2")
+        return header in (b"\x00\x01\x00\x00", b"OTTO", b"true", b"typ1")
     except Exception:
         return False
 
 
-def ensure_runtime_fonts():
-    base_dir = os.path.dirname(os.path.abspath(__file__))
+def get_working_urdu_font_path():
     cache_dir = "/tmp/urdu_fonts"
     os.makedirs(cache_dir, exist_ok=True)
-
     candidates = [
-        os.path.join(base_dir, "NotoNastaliqUrdu-Regular.ttf"),
-        os.path.join(base_dir, "NotoNastaliqUrdu-Bold.ttf"),
         os.path.join(cache_dir, "NotoNastaliqUrdu-Regular.ttf"),
+        os.path.join(cache_dir, "NotoNaskhArabic-Bold.ttf"),
         os.path.join(cache_dir, "NotoNaskhArabic-Regular.ttf"),
-        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
         "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
-        "/usr/share/fonts/opentype/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoNastaliqUrdu-Regular.ttf",
+        os.path.join(cache_dir, "ScheherazadeNew-Regular.ttf"),
     ]
-    valid = [p for p in candidates if is_valid_font_file(p)]
-    if valid:
-        return valid
+    for p in candidates:
+        if is_valid_font_file(p):
+            return p
 
-    for fname, url in FONT_DOWNLOAD_URLS:
+    urls = [
+        (
+            "NotoNastaliqUrdu-Regular.ttf",
+            "https://github.com/google/fonts/raw/main/ofl/notonastaliqurdu/static/NotoNastaliqUrdu-Regular.ttf",
+        ),
+        (
+            "NotoNaskhArabic-Bold.ttf",
+            "https://github.com/google/fonts/raw/main/ofl/notonaskharabic/static/NotoNaskhArabic-Bold.ttf",
+        ),
+        (
+            "ScheherazadeNew-Regular.ttf",
+            "https://github.com/google/fonts/raw/main/ofl/scheherazadenew/ScheherazadeNew-Regular.ttf",
+        ),
+    ]
+    for fname, url in urls:
         target = os.path.join(cache_dir, fname)
         try:
             r = requests.get(url, timeout=20)
-            if r.status_code == 200 and len(r.content) > 20000:
+            if r.status_code == 200 and len(r.content) > 30000:
                 with open(target, "wb") as f:
                     f.write(r.content)
                 if is_valid_font_file(target):
-                    valid.append(target)
-        except Exception:
-            continue
-    return valid
+                    print(f"Downloaded font: {target}")
+                    return target
+        except Exception as e:
+            print(f"Font download failed ({url}): {e}")
+    return None
 
 
-def load_font(size, prefer_urdu=False):
-    size = max(12, int(size))
+def load_font(size, prefer_urdu=True):
+    size = max(14, int(size))
     key = ("urdu" if prefer_urdu else "latin", size)
     if key in FONT_CACHE:
         return FONT_CACHE[key]
 
-    base_dir = os.path.dirname(os.path.abspath(__file__))
+    paths = []
     if prefer_urdu:
-        urdu_path = get_working_urdu_font_path()
-        paths = [urdu_path] if urdu_path else []
-    else:
-        paths = [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-            os.path.join(base_dir, "NotoNaskhArabic-Regular.ttf"),
-        ]
-
-    raqm_ok = False
-    try:
-        from PIL import features
-
-        raqm_ok = bool(features.check("raqm"))
-    except Exception:
-        raqm_ok = False
+        p = get_working_urdu_font_path()
+        if p:
+            paths.append(p)
+    paths.extend([
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ])
 
     for path in paths:
-        for engine in ([ImageFont.Layout.RAQM, None] if raqm_ok else [None]):
+        for engine in ([ImageFont.Layout.RAQM, None] if RAQM_AVAILABLE else [None]):
             try:
-                if engine is not None:
-                    font = ImageFont.truetype(path, size, layout_engine=engine)
-                else:
-                    font = ImageFont.truetype(path, size)
+                font = (
+                    ImageFont.truetype(path, size, layout_engine=engine)
+                    if engine is not None
+                    else ImageFont.truetype(path, size)
+                )
                 FONT_CACHE[key] = font
                 tag = f"{path} (raqm={engine is not None})"
                 if tag not in LOGGED_FONTS:
@@ -192,21 +155,22 @@ def load_font(size, prefer_urdu=False):
                     print(f"Loaded font: {tag}")
                 return font
             except Exception as e:
-                tag = f"ERR:{path}:{engine}:{e}"
-                if tag not in LOGGED_FONTS:
-                    LOGGED_FONTS.add(tag)
-                    print(f"Font load failed: {tag}")
+                print(f"Font load failed ({path}): {e}")
 
     fallback = ImageFont.load_default()
     FONT_CACHE[key] = fallback
     return fallback
 
 
-def shape_text(text, prefer_urdu=False):
+def shape_text(text, prefer_urdu=True):
     text = re.sub(r"\s+", " ", (text or "").strip())
     if not text:
         return ""
     if not prefer_urdu or not has_urdu_script(text):
+        return text
+
+    # If Pillow has RAQM (HarfBuzz/FriBidi), do NOT double-reshape
+    if RAQM_AVAILABLE:
         return text
 
     shaped = text
@@ -216,7 +180,6 @@ def shape_text(text, prefer_urdu=False):
             shaped = reshaper.reshape(text)
         except Exception:
             shaped = text
-
     if HAS_BIDI and get_display is not None:
         try:
             shaped = get_display(shaped)
@@ -230,98 +193,99 @@ def measure_text(draw, text, font):
     return bbox[2] - bbox[0], bbox[3] - bbox[1]
 
 
-def wrap_text_to_box(draw, text, max_w, max_h, start_size, min_size, prefer_urdu=False):
+def wrap_lines(draw, text, max_w, font, prefer_urdu=True):
     words = (text or "").split()
     if not words:
-        return [""], load_font(min_size, prefer_urdu=prefer_urdu)
-
-    for size in range(start_size, min_size - 1, -2):
-        font = load_font(size, prefer_urdu=prefer_urdu)
-        lines = []
-        current = ""
-        for w in words:
-            candidate = f"{current} {w}".strip()
-            w_px, _ = measure_text(draw, shape_text(candidate, prefer_urdu=prefer_urdu), font)
-            if w_px <= max_w:
-                current = candidate
-            else:
-                if current:
-                    lines.append(current)
-                current = w
-        if current:
-            lines.append(current)
-
-        line_h = int(size * (1.55 if prefer_urdu else 1.25))
-        total_h = len(lines) * line_h
-        max_line_w = max(
-            measure_text(draw, shape_text(line, prefer_urdu=prefer_urdu), font)[0]
-            for line in lines
-        )
-        if total_h <= max_h and max_line_w <= max_w:
-            return lines, font
-
-    # Hard fallback: truncate with ellipsis so nothing spills out
-    font = load_font(min_size, prefer_urdu=prefer_urdu)
-    trimmed = " ".join(words)
-    while len(trimmed) > 3:
-        candidate = trimmed + "…"
-        w_px, _ = measure_text(draw, shape_text(candidate, prefer_urdu=prefer_urdu), font)
+        return []
+    lines = []
+    current = ""
+    for w in words:
+        candidate = f"{current} {w}".strip()
+        w_px, _ = measure_text(draw, shape_text(candidate, prefer_urdu), font)
         if w_px <= max_w:
-            return [candidate], font
-        trimmed = trimmed[:-1].rstrip()
-    return ["…"], font
+            current = candidate
+        else:
+            if current:
+                lines.append(current)
+            current = w
+    if current:
+        lines.append(current)
+    return lines
 
 
-def draw_pill_with_text(
-    canvas,
-    rect,
-    text,
-    fill_rgba,
-    text_rgba=YELLOW,
-    border_rgba=YELLOW,
-    start_size=40,
-    min_size=18,
-    radius=28,
-):
-    x1, y1, x2, y2 = rect
-    pad_x = 26
-    pad_y = 18
-    inner_w = max(40, (x2 - x1) - pad_x * 2)
-    inner_h = max(30, (y2 - y1) - pad_y * 2)
-
+def draw_broadcast_text_overlay(canvas, headline_ur, detail_ur, ticker_ur):
     overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    odraw = ImageDraw.Draw(overlay)
-    odraw.rounded_rectangle(
-        [x1, y1, x2, y2],
-        radius=radius,
-        fill=fill_rgba,
-        outline=border_rgba,
-        width=4,
-    )
+    draw = ImageDraw.Draw(overlay)
 
-    prefer_urdu = has_urdu_script(text)
-    lines, font = wrap_text_to_box(
-        odraw,
-        text,
-        max_w=inner_w,
-        max_h=inner_h,
-        start_size=start_size,
-        min_size=min_size,
-        prefer_urdu=prefer_urdu,
-    )
+    # Smooth dark gradient fade on lower half (no box)
+    fade_start = int(CANVAS_H * 0.36)
+    fade_span = max(1, CANVAS_H - fade_start)
+    for y in range(fade_start, CANVAS_H):
+        ratio = (y - fade_start) / fade_span
+        alpha = max(0, min(255, int(245 * (ratio ** 1.25))))
+        draw.line([(0, y), (CANVAS_W, y)], fill=(6, 12, 24, alpha))
 
-    line_h = int(font.size * (1.55 if prefer_urdu else 1.25)) if hasattr(font, "size") else 24
-    total_h = len(lines) * line_h
-    start_y = y1 + max(pad_y, ((y2 - y1) - total_h) // 2)
+    # Subtle bottom accent bar
+    draw.rectangle([0, CANVAS_H - 14, CANVAS_W, CANVAS_H], fill=YELLOW)
 
-    for idx, line in enumerate(lines):
-        shaped = shape_text(line, prefer_urdu=prefer_urdu)
-        w_px, _ = measure_text(odraw, shaped, font)
-        tx = x1 + max(pad_x, ((x2 - x1) - w_px) // 2)
-        ty = start_y + idx * line_h
-        # Subtle dark shadow for crisp readability
-        odraw.text((tx + 2, ty + 2), shaped, font=font, fill=(0, 0, 0, 210))
-        odraw.text((tx, ty), shaped, font=font, fill=text_rgba)
+    margin_x = 64
+    max_w = CANVAS_W - margin_x * 2
+
+    # 1) Small red ticker tag centered above headline
+    if ticker_ur:
+        t_font = load_font(30, prefer_urdu=has_urdu_script(ticker_ur))
+        t_shaped = shape_text(ticker_ur, has_urdu_script(ticker_ur))
+        tw, th = measure_text(draw, t_shaped, t_font)
+        pad_x, pad_y = 26, 10
+        tag_w = tw + pad_x * 2
+        tag_h = th + pad_y * 2
+        tx1 = (CANVAS_W - tag_w) // 2
+        ty1 = int(CANVAS_H * 0.48)
+        draw.rounded_rectangle([tx1, ty1, tx1 + tag_w, ty1 + tag_h], radius=12, fill=RED_ACCENT)
+        draw.text((tx1 + pad_x, ty1 + pad_y - 2), t_shaped, font=t_font, fill=WHITE)
+        cursor_y = ty1 + tag_h + 26
+    else:
+        cursor_y = int(CANVAS_H * 0.52)
+
+    # 2) Large bold Urdu headline (white + yellow alternating lines, shadow only)
+    prefer_urdu_h = has_urdu_script(headline_ur)
+    h_font = load_font(56, prefer_urdu=prefer_urdu_h)
+    h_lines = []
+    for size in (58, 52, 46, 42, 38):
+        h_font = load_font(size, prefer_urdu=prefer_urdu_h)
+        h_lines = wrap_lines(draw, headline_ur, max_w, h_font, prefer_urdu_h)
+        if len(h_lines) <= 3:
+            break
+
+    h_line_step = int(h_font.size * (1.75 if prefer_urdu_h else 1.25))
+    for idx, line in enumerate(h_lines[:3]):
+        shaped = shape_text(line, prefer_urdu_h)
+        lw, _ = measure_text(draw, shaped, h_font)
+        lx = (CANVAS_W - lw) // 2
+        color = WHITE if idx == 0 else YELLOW
+        draw.text((lx + 3, cursor_y + 3), shaped, font=h_font, fill=(0, 0, 0, 220))
+        draw.text((lx, cursor_y), shaped, font=h_font, fill=color)
+        cursor_y += h_line_step
+
+    # 3) Short Urdu detail line(s)
+    if detail_ur:
+        short_detail = detail_ur.split("۔")[0].strip()
+        if len(short_detail) > 110:
+            short_detail = short_detail[:107].rsplit(" ", 1)[0] + "…"
+        prefer_urdu_d = has_urdu_script(short_detail)
+        d_font = load_font(30, prefer_urdu=prefer_urdu_d)
+        d_lines = wrap_lines(draw, short_detail, max_w - 40, d_font, prefer_urdu_d)
+        d_step = int(d_font.size * (1.65 if prefer_urdu_d else 1.25))
+        cursor_y += 12
+        for line in d_lines[:2]:
+            if cursor_y + d_step > CANVAS_H - 36:
+                break
+            shaped = shape_text(line, prefer_urdu_d)
+            lw, _ = measure_text(draw, shaped, d_font)
+            lx = (CANVAS_W - lw) // 2
+            draw.text((lx + 2, cursor_y + 2), shaped, font=d_font, fill=(0, 0, 0, 200))
+            draw.text((lx, cursor_y), shaped, font=d_font, fill=(235, 240, 248, 255))
+            cursor_y += d_step
 
     return Image.alpha_composite(canvas, overlay)
 
@@ -332,8 +296,7 @@ def fetch_image(url):
     try:
         r = requests.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
         if r.status_code == 200:
-            img = Image.open(BytesIO(r.content)).convert("RGB")
-            return img
+            return Image.open(BytesIO(r.content)).convert("RGB")
     except Exception:
         return None
     return None
@@ -373,69 +336,101 @@ def fetch_news_items():
                         img_url = urljoin(link, img_tag["src"])
 
                 uid = hashlib.sha256(f"{title}|{link}".encode("utf-8")).hexdigest()[:16]
-                items.append(
-                    {
-                        "id": uid,
-                        "source": source_name,
-                        "title": title,
-                        "summary": summary[:260],
-                        "link": link,
-                        "image_url": img_url,
-                    }
-                )
+                items.append({
+                    "id": uid,
+                    "source": source_name,
+                    "title": title,
+                    "summary": summary[:300],
+                    "link": link,
+                    "image_url": img_url,
+                })
         except Exception as e:
             print(f"RSS error ({source_name}): {e}")
     return items
 
 
+def parse_json_urdu(raw_text):
+    m = re.search(r"\{.*\}", raw_text or "", re.S)
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(0))
+        h = (data.get("headline") or "").strip()
+        d = (data.get("detail") or "").strip()
+        t = (data.get("ticker") or "تازہ ترین").strip()
+        if has_urdu_script(h) and has_urdu_script(d):
+            return h, d, (t if has_urdu_script(t) else "تازہ ترین")
+    except Exception:
+        return None
+    return None
+
+
 def draft_urdu_copy(item):
-    fallback_headline = "پاکستان اہم خبر"
-    fallback_sub = item["title"][:120]
-    fallback_tag = "تازہ ترین"
-
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        return fallback_headline, fallback_sub, fallback_tag
-
     prompt = (
-        "Write strictly in Urdu script. Do NOT mention any news channel, website, or source name.\n"
-        "Return strict JSON with keys: headline, detail, ticker.\n"
-        "headline: concise Urdu headline suitable for 3-4 lines on the image.\n"
-        "detail: clear, explained Urdu brief of the news (2-4 sentences).\n"
-        "ticker: short Urdu tag like تازہ ترین.\n"
+        "Write strictly in natural Pakistani Urdu script (NO English words). "
+        "Do NOT mention any news channel, website, or source name.\n"
+        "Return strict JSON ONLY with keys: headline, detail, ticker.\n"
+        "headline: punchy Urdu news headline (6-12 words).\n"
+        "detail: clear Urdu explanation of the news (2-3 short sentences).\n"
+        "ticker: 2-word Urdu tag like اہم خبر or تازہ ترین.\n"
         f"Title: {item['title']}\nSummary: {item['summary']}"
     )
-    try:
-        resp = requests.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}",
-            json={"contents": [{"parts": [{"text": prompt}]}]},
-            timeout=20,
-        )
-        if resp.status_code == 200:
-            raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-            m = re.search(r"\{.*\}", raw, re.S)
-            if m:
-                data = json.loads(m.group(0))
-                h = (data.get("headline") or "").strip()
-                d = (data.get("detail") or "").strip()
-                t = (data.get("ticker") or "").strip()
-                if has_urdu_script(h) and has_urdu_script(d):
-                    return h, d, (t if has_urdu_script(t) else fallback_tag)
-    except Exception:
-        pass
-    return fallback_headline, fallback_sub, fallback_tag
+
+    # 1) Try Gemini API
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if gemini_key:
+        try:
+            resp = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_key}",
+                json={"contents": [{"parts": [{"text": prompt}]}]},
+                timeout=25,
+            )
+            if resp.status_code == 200:
+                raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                parsed = parse_json_urdu(raw)
+                if parsed:
+                    return parsed
+            else:
+                print(f"Gemini error: {resp.status_code} {resp.text[:200]}")
+        except Exception as e:
+            print(f"Gemini exception: {e}")
+
+    # 2) Fallback to Groq API
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    if groq_key:
+        try:
+            resp = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                json={
+                    "model": "llama-3.3-70b-versatile",
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.3,
+                },
+                timeout=25,
+            )
+            if resp.status_code == 200:
+                raw = resp.json()["choices"][0]["message"]["content"]
+                parsed = parse_json_urdu(raw)
+                if parsed:
+                    return parsed
+            else:
+                print(f"Groq error: {resp.status_code} {resp.text[:200]}")
+        except Exception as e:
+            print(f"Groq exception: {e}")
+
+    return "پاکستان اہم خبر", item["title"][:120], "تازہ ترین"
 
 
-def build_broadcast_card(item, headline_ur, detail_ur, ticker_ur):
+def generate_clean_photo(item):
     account_id = os.getenv("CF_ACCOUNT_ID", "").strip()
     api_token = os.getenv("CF_API_TOKEN", "").strip()
-    out_path = "news_card.jpg"
 
-    prompt = (
-        "Vertical or square Pakistani Urdu news graphic, dark gradient fade at bottom, no channel logo, no watermark, no source name. "
-        "Top half: sharp news photo related to the topic. "
-        "Bottom/center: bold connected Nastaliq Urdu headline in white and bright yellow with subtle glow, no heavy border box. "
-        f"Topic: {item['title']}."
+    # Keep AI image pure (NO text/logo inside photo — Urdu text is drawn cleanly by Pillow)
+    photo_prompt = (
+        "Photorealistic editorial news photograph, sharp focus, dramatic lighting, "
+        "no text, no words, no letters, no watermark, no logo, no banner, clean top composition. "
+        f"Scene representing: {item['title']}."
     )
 
     if account_id and api_token:
@@ -448,41 +443,36 @@ def build_broadcast_card(item, headline_ur, detail_ur, ticker_ur):
                 resp = requests.post(
                     url,
                     headers={"Authorization": f"Bearer {api_token}"},
-                    json={"prompt": prompt, "width": 1280, "height": 720},
+                    json={"prompt": photo_prompt, "width": 1024, "height": 1024},
                     timeout=60,
                 )
                 if resp.status_code == 200:
-                    content_type = resp.headers.get("Content-Type", "")
-                    if "image" in content_type:
-                        img = Image.open(BytesIO(resp.content)).convert("RGB")
-                    else:
-                        data = resp.json()
-                        b64 = (data.get("result") or {}).get("image", "")
-                        if not b64:
-                            continue
-                        img = Image.open(BytesIO(base64.b64decode(b64))).convert("RGB")
-                    canvas = ImageOps.fit(img, (CANVAS_W, CANVAS_H), method=Image.Resampling.LANCZOS).convert("RGBA")
-                    overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-                    draw = ImageDraw.Draw(overlay)
-                    for y in range(int(CANVAS_H * 0.45), CANVAS_H):
-                        alpha = max(0, min(255, int(220 * ((y - CANVAS_H * 0.45) / (CANVAS_H * 0.55)))))
-                        draw.line([(0, y), (CANVAS_W, y)], fill=(6, 12, 24, alpha))
-                    canvas = Image.alpha_composite(canvas, overlay)
-                    canvas.convert("RGB").save(out_path, "JPEG", quality=92)
-                    return out_path
+                    ct = resp.headers.get("Content-Type", "")
+                    if "image" in ct:
+                        print(f"CF image OK ({model})")
+                        return Image.open(BytesIO(resp.content)).convert("RGB")
+                    data = resp.json()
+                    b64 = (data.get("result") or {}).get("image", "")
+                    if b64:
+                        print(f"CF image OK b64 ({model})")
+                        return Image.open(BytesIO(base64.b64decode(b64))).convert("RGB")
+                    print(f"CF empty image ({model}): {resp.text[:200]}")
+                else:
+                    print(f"CF image error ({model}): {resp.status_code} {resp.text[:200]}")
             except Exception as e:
-                print(f"CF image error ({model}): {e}")
+                print(f"CF image exception ({model}): {e}")
 
-    # Fallback: clean photo + bottom dark gradient (no heavy box)
-    bg_img = fetch_image(item.get("image_url", "")) or Image.new("RGB", (CANVAS_W, CANVAS_H), (12, 24, 62))
+    print("Using RSS fallback photo.")
+    return fetch_image(item.get("image_url", "")) or Image.new("RGB", (CANVAS_W, CANVAS_H), (12, 24, 62))
+
+
+def build_broadcast_card(item, headline_ur, detail_ur, ticker_ur):
+    out_path = "news_card.jpg"
+    bg_img = generate_clean_photo(item)
     canvas = ImageOps.fit(bg_img, (CANVAS_W, CANVAS_H), method=Image.Resampling.LANCZOS).convert("RGBA")
-    overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-    for y in range(int(CANVAS_H * 0.45), CANVAS_H):
-        alpha = max(0, min(255, int(225 * ((y - CANVAS_H * 0.45) / (CANVAS_H * 0.55)))))
-        draw.line([(0, y), (CANVAS_W, y)], fill=(6, 12, 24, alpha))
-    canvas = Image.alpha_composite(canvas, overlay)
-    canvas.convert("RGB").save(out_path, "JPEG", quality=92)
+    canvas = draw_broadcast_text_overlay(canvas, headline_ur, detail_ur, ticker_ur)
+    canvas.convert("RGB").save(out_path, "JPEG", quality=94)
+    print(f"Saved broadcast card v3: {out_path}")
     return out_path
 
 
@@ -527,7 +517,6 @@ def post_to_facebook(image_path, caption):
 def main():
     history = load_history()
     now = time.time()
-    # Strict 1 post per hour guard
     if os.getenv("FORCE_POST", "0") != "1" and now - history["last_posted_ts"] < 3500:
         print("Rate limit active: already posted within the last hour.")
         return
