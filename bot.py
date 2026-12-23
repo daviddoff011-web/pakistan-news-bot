@@ -469,7 +469,7 @@ def generate_clean_photo(item):
         or fetch_pollinations_photo(photo_prompt)
         or Image.new("RGB", (CANVAS_W, CANVAS_H), (12, 24, 62))
     )
-    def draw_top_left_brand_badge(canvas, label="DAILY PAKISTAN UPDATE"):
+def draw_top_left_brand_badge(canvas, label="DAILY PAKISTAN UPDATE"):
     overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     prefer_ur = has_urdu_script(label)
