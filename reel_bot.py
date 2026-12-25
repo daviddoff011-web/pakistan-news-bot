@@ -157,14 +157,19 @@ def get_article_image(article_url: str) -> Image.Image | None:
 # ---------------------------------------------------------------------------
 # Pixabay multi-clip & multi-photo fetcher (same topic)
 # ---------------------------------------------------------------------------
+GENERIC_QUERY_BLOCKLIST = {"news", "breaking", "update", "report", "latest", "video", "pakistan"}
+
+
 def build_visual_search_query(title: str, summary: str) -> str:
-    """Asks Gemini/Groq for 2-3 clean English keywords for Pixabay B-roll search."""
+    """Returns 2-3 specific English search terms for Pixabay without generic news filler."""
     prompt = (
-        "Given this Pakistani news headline and summary, return ONLY 2 to 3 simple English "
-        "stock-footage search keywords (e.g. 'pakistan parliament', 'petrol station', 'cricket stadium', "
-        "'supreme court building', 'karachi traffic'). No quotes, no punctuation, just the words.\n"
+        "Extract 2 to 3 concrete visual nouns for stock footage from this news item "
+        "(e.g. 'parliament building', 'fuel pump', 'cricket stadium', 'courtroom', 'flooded street'). "
+        "Do NOT include the words news, breaking, report, update, or pakistan. "
+        "Return ONLY those words.\n"
         f"Headline: {title}\nSummary: {summary}"
     )
+    query = ""
     if GEMINI_API_KEY:
         try:
             url = (
@@ -173,55 +178,74 @@ def build_visual_search_query(title: str, summary: str) -> str:
             )
             r = requests.post(url, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=15)
             if r.ok:
-                kw = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-                kw = re.sub(r"[^a-zA-Z0-9\s]", "", kw)
-                if kw:
-                    return " ".join(kw.split()[:3])
+                raw = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                tokens = [
+                    w for w in re.findall(r"[a-zA-Z]+", raw.lower())
+                    if len(w) > 2 and w not in GENERIC_QUERY_BLOCKLIST
+                ]
+                query = " ".join(tokens[:3])
         except Exception as e:
             print(f"Keyword Gemini error: {e}")
 
-    # Simple keyword fallback
-    words = [w for w in re.findall(r"[a-zA-Z]+", title.lower()) if len(w) > 4]
-    return " ".join(words[:2]) or "pakistan news"
+    if not query:
+        tokens = [
+            w for w in re.findall(r"[a-zA-Z]+", f"{title} {summary}".lower())
+            if len(w) > 4 and w not in GENERIC_QUERY_BLOCKLIST
+        ]
+        query = " ".join(tokens[:2]) or "government building"
+    return query
 
 
-def fetch_pixabay_media(query: str, max_videos: int = 2, max_photos: int = 3) -> list[tuple[str, str]]:
-    """
-    Returns list of ('video'|'image', local_path) downloaded from Pixabay for the same topic.
-    """
+def _matches_topic_tags(hit: dict, query_terms: set[str]) -> bool:
+    tags = (hit.get("tags") or "").lower()
+    if not tags or not query_terms:
+        return True
+    return any(term in tags for term in query_terms)
+
+
+def fetch_pixabay_media(query: str, max_videos: int = 2, max_photos: int = 2) -> list[tuple[str, str]]:
+    """Downloads topic-matched, portrait/square-friendly Pixabay clips and photos."""
     if not PIXABAY_API_KEY:
-        print("PIXABAY_API_KEY missing; falling back to single article photo.")
+        print("PIXABAY_API_KEY missing; using article photo only.")
         return []
 
     media_items: list[tuple[str, str]] = []
+    query_terms = {t for t in query.lower().split() if len(t) > 2}
     os.makedirs("media_assets", exist_ok=True)
+    headers = {"User-Agent": "Mozilla/5.0"}
 
-    # 1) Fetch short stock videos
+    # 1) Stock videos: require tag match, decent resolution, and vertical/near-square framing
     try:
         r = requests.get(
             "https://pixabay.com/api/videos/",
-            params={"key": PIXABAY_API_KEY, "q": query, "per_page": 6, "safesearch": "true"},
+            params={"key": PIXABAY_API_KEY, "q": query, "per_page": 12, "safesearch": "true"},
             timeout=15,
         )
         if r.ok:
             for idx, hit in enumerate(r.json().get("hits", [])):
                 if len([m for m in media_items if m[0] == "video"]) >= max_videos:
                     break
+                if not _matches_topic_tags(hit, query_terms):
+                    continue
                 videos = hit.get("videos") or {}
-                vid_url = (videos.get("medium") or videos.get("small") or {}).get("url")
-                if not vid_url:
+                variant = videos.get("medium") or videos.get("large") or videos.get("small") or {}
+                vid_url = variant.get("url")
+                vw, vh = int(variant.get("width") or 0), int(variant.get("height") or 0)
+                if not vid_url or vw < 640 or vh < 360:
+                    continue
+                if vw > 0 and vh > 0 and (vw / vh) > 1.85:
                     continue
                 local_path = f"media_assets/vid_{idx}.mp4"
-                vr = requests.get(vid_url, timeout=30)
-                if vr.ok and len(vr.content) > 50_000:
+                vr = requests.get(vid_url, headers=headers, timeout=30)
+                if vr.ok and len(vr.content) > 100_000:
                     with open(local_path, "wb") as f:
                         f.write(vr.content)
                     media_items.append(("video", local_path))
-                    print(f"Downloaded Pixabay video: {local_path} ({query})")
+                    print(f"Kept Pixabay video: {local_path} ({vw}x{vh}, tags={hit.get('tags')})")
     except Exception as e:
         print(f"Pixabay video fetch error: {e}")
 
-    # 2) Fetch topic photos
+    # 2) Photos: require tag match and clean resolution
     try:
         r = requests.get(
             "https://pixabay.com/api/",
@@ -229,7 +253,7 @@ def fetch_pixabay_media(query: str, max_videos: int = 2, max_photos: int = 3) ->
                 "key": PIXABAY_API_KEY,
                 "q": query,
                 "image_type": "photo",
-                "per_page": 8,
+                "per_page": 12,
                 "safesearch": "true",
             },
             timeout=15,
@@ -238,24 +262,31 @@ def fetch_pixabay_media(query: str, max_videos: int = 2, max_photos: int = 3) ->
             for idx, hit in enumerate(r.json().get("hits", [])):
                 if len([m for m in media_items if m[0] == "image"]) >= max_photos:
                     break
+                if not _matches_topic_tags(hit, query_terms):
+                    continue
+                iw = int(hit.get("imageWidth") or 0)
+                ih = int(hit.get("imageHeight") or 0)
+                if iw < 800 or ih < 500:
+                    continue
                 img_url = hit.get("largeImageURL") or hit.get("webformatURL")
                 if not img_url:
                     continue
                 local_path = f"media_assets/img_{idx}.jpg"
-                ir = requests.get(img_url, timeout=20)
-                if ir.ok and len(ir.content) > 20_000:
+                ir = requests.get(img_url, headers=headers, timeout=20)
+                if ir.ok and len(ir.content) > 30_000:
+                    try:
+                        with Image.open(BytesIO(ir.content)) as im:
+                            im.verify()
+                    except Exception:
+                        continue
                     with open(local_path, "wb") as f:
                         f.write(ir.content)
                     media_items.append(("image", local_path))
-                    print(f"Downloaded Pixabay photo: {local_path} ({query})")
+                    print(f"Kept Pixabay photo: {local_path} ({iw}x{ih}, tags={hit.get('tags')})")
     except Exception as e:
         print(f"Pixabay photo fetch error: {e}")
 
     return media_items
-
-
-# ---------------------------------------------------------------------------
-# Urdu script generation (Gemini with Groq failover)
 # ---------------------------------------------------------------------------
 def generate_urdu_script(source_name: str, title: str, summary: str) -> str:
     prompt = (
