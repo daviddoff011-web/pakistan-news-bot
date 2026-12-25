@@ -436,36 +436,46 @@ def generate_reel_metadata(source_name: str, title: str, summary: str) -> tuple[
 # Natural Pakistani Urdu Voiceover (Gemini Native TTS + edge-tts fallback)
 # ---------------------------------------------------------------------------
 def make_gemini_urdu_voiceover(urdu_script: str, out_mp3: str = "voice.mp3") -> str | None:
-    if not GEMINI_API_KEY or not HAS_GENAI:
+    if not GEMINI_API_KEY:
         return None
     try:
-        client = genai.Client(api_key=GEMINI_API_KEY)
         prompt = (
             "Read the following Urdu news script aloud in a clear, natural, "
             "human-like Pakistani Urdu news-anchor tone with proper Urdu pronunciation, "
             "natural breathing, and brief pauses at full stops:\n\n"
             f"{urdu_script}"
         )
-        response = client.models.generate_content(
-            model="gemini-2.5-flash-preview-tts",
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_modalities=["AUDIO"],
-                speech_config=types.SpeechConfig(
-                    voice_config=types.VoiceConfig(
-                        prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                            voice_name=GEMINI_TTS_VOICE
-                        )
-                    )
-                ),
-            ),
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"gemini-2.5-flash-preview-tts:generateContent?key={GEMINI_API_KEY}"
         )
-        audio_bytes = response.candidates[0].content.parts[0].inline_data.data
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {
+                    "voiceConfig": {
+                        "prebuiltVoiceConfig": {
+                            "voiceName": GEMINI_TTS_VOICE
+                        }
+                    }
+                },
+            },
+        }
+        r = requests.post(url, json=payload, timeout=60)
+        if not r.ok:
+            print(f"Gemini TTS HTTP {r.status_code}: {r.text[:300]}")
+            return None
+
+        import base64
+        data = r.json()
+        b64_audio = data["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
+        audio_bytes = base64.b64decode(b64_audio)
+
         raw_path = "voice_gemini.pcm"
         with open(raw_path, "wb") as f:
             f.write(audio_bytes)
 
-        # Convert Gemini PCM/audio output to MP3 via ffmpeg
         try:
             subprocess.run(
                 ["ffmpeg", "-y", "-i", raw_path, "-c:a", "libmp3lame", "-b:a", "128k", out_mp3],
@@ -473,7 +483,6 @@ def make_gemini_urdu_voiceover(urdu_script: str, out_mp3: str = "voice.mp3") -> 
                 stderr=subprocess.DEVNULL,
             )
         except subprocess.CalledProcessError:
-            # Handle raw 24kHz signed 16-bit little-endian PCM
             subprocess.run(
                 [
                     "ffmpeg", "-y",
@@ -484,6 +493,7 @@ def make_gemini_urdu_voiceover(urdu_script: str, out_mp3: str = "voice.mp3") -> 
                 ],
                 check=True,
             )
+
         if os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 15_000:
             print(f"Using Gemini Native TTS voice ({GEMINI_TTS_VOICE})")
             return out_mp3
