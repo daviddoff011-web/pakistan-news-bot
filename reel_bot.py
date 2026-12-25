@@ -12,6 +12,15 @@ import requests
 from bs4 import BeautifulSoup
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+try:
+    from google import genai
+    from google.genai import types
+    HAS_GENAI = True
+except ImportError:
+    genai = None
+    types = None
+    HAS_GENAI = False
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -19,13 +28,22 @@ FB_PAGE_ID = os.environ["FB_PAGE_ID"]
 FB_PAGE_ACCESS_TOKEN = os.environ["FB_PAGE_ACCESS_TOKEN"]
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
+PIXABAY_API_KEY = os.environ.get("PIXABAY_API_KEY", "")
 
 GRAPH_VERSION = "v26.0"
-# Male: "ur-PK-AsadNeural" | Female: "ur-PK-UzmaNeural"
-URDU_VOICE = "ur-PK-UzmaNeural"
+
+# Gemini Native TTS voice:
+# "Charon" (deep news anchor male) | "Kore" or "Aoede" (female)
+GEMINI_TTS_VOICE = "Charon"
+# Fallback edge-tts voice if Gemini TTS fails
+FALLBACK_URDU_VOICE = "ur-PK-AsadNeural"
 
 REEL_W, REEL_H = 1080, 1920
 HISTORY_FILE = "posted_reels.json"
+
+MIN_REEL_SEC = 60.0
+MAX_REEL_SEC = 180.0
+SEGMENT_SEC = 7.0  # Switch photo/video clip roughly every 7 seconds
 
 # Authentic Pakistani news channels (RSS feeds)
 RSS_FEEDS = [
@@ -48,7 +66,6 @@ IMPORTANT_KEYWORDS = [
     "train", "pia", "flight", "crash", "dead", "killed", "injured",
 ]
 
-# Skip minor / non-urgent filler stories
 SKIP_KEYWORDS = [
     "horoscope", "recipe", "fashion", "celebrity", "actor", "actress", "drama",
     "review:", "trailer", "box office", "quiz", "lifestyle", "zodiac", "makeup",
@@ -56,7 +73,7 @@ SKIP_KEYWORDS = [
 
 
 # ---------------------------------------------------------------------------
-# History helpers (prevent duplicate Reels)
+# History helpers
 # ---------------------------------------------------------------------------
 def load_history() -> set:
     if os.path.exists(HISTORY_FILE):
@@ -74,7 +91,7 @@ def save_history(seen: set):
 
 
 # ---------------------------------------------------------------------------
-# News selection & image scraping
+# News selection & article image scraping
 # ---------------------------------------------------------------------------
 def score_article(title: str, summary: str) -> int:
     text = f"{title} {summary}".lower()
@@ -91,8 +108,6 @@ def score_article(title: str, summary: str) -> int:
 
 def pick_most_important_news(seen: set):
     candidates = []
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-
     for source_name, feed_url in RSS_FEEDS:
         try:
             feed = feedparser.parse(feed_url)
@@ -111,7 +126,6 @@ def pick_most_important_news(seen: set):
     if not candidates:
         return None
 
-    # Pick the single highest-scoring important news story
     candidates.sort(key=lambda x: x[0], reverse=True)
     return candidates[0]
 
@@ -141,6 +155,106 @@ def get_article_image(article_url: str) -> Image.Image | None:
 
 
 # ---------------------------------------------------------------------------
+# Pixabay multi-clip & multi-photo fetcher (same topic)
+# ---------------------------------------------------------------------------
+def build_visual_search_query(title: str, summary: str) -> str:
+    """Asks Gemini/Groq for 2-3 clean English keywords for Pixabay B-roll search."""
+    prompt = (
+        "Given this Pakistani news headline and summary, return ONLY 2 to 3 simple English "
+        "stock-footage search keywords (e.g. 'pakistan parliament', 'petrol station', 'cricket stadium', "
+        "'supreme court building', 'karachi traffic'). No quotes, no punctuation, just the words.\n"
+        f"Headline: {title}\nSummary: {summary}"
+    )
+    if GEMINI_API_KEY:
+        try:
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"gemini-3.5-flash-lite:generateContent?key={GEMINI_API_KEY}"
+            )
+            r = requests.post(url, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=15)
+            if r.ok:
+                kw = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                kw = re.sub(r"[^a-zA-Z0-9\s]", "", kw)
+                if kw:
+                    return " ".join(kw.split()[:3])
+        except Exception as e:
+            print(f"Keyword Gemini error: {e}")
+
+    # Simple keyword fallback
+    words = [w for w in re.findall(r"[a-zA-Z]+", title.lower()) if len(w) > 4]
+    return " ".join(words[:2]) or "pakistan news"
+
+
+def fetch_pixabay_media(query: str, max_videos: int = 2, max_photos: int = 3) -> list[tuple[str, str]]:
+    """
+    Returns list of ('video'|'image', local_path) downloaded from Pixabay for the same topic.
+    """
+    if not PIXABAY_API_KEY:
+        print("PIXABAY_API_KEY missing; falling back to single article photo.")
+        return []
+
+    media_items: list[tuple[str, str]] = []
+    os.makedirs("media_assets", exist_ok=True)
+
+    # 1) Fetch short stock videos
+    try:
+        r = requests.get(
+            "https://pixabay.com/api/videos/",
+            params={"key": PIXABAY_API_KEY, "q": query, "per_page": 6, "safesearch": "true"},
+            timeout=15,
+        )
+        if r.ok:
+            for idx, hit in enumerate(r.json().get("hits", [])):
+                if len([m for m in media_items if m[0] == "video"]) >= max_videos:
+                    break
+                videos = hit.get("videos") or {}
+                vid_url = (videos.get("medium") or videos.get("small") or {}).get("url")
+                if not vid_url:
+                    continue
+                local_path = f"media_assets/vid_{idx}.mp4"
+                vr = requests.get(vid_url, timeout=30)
+                if vr.ok and len(vr.content) > 50_000:
+                    with open(local_path, "wb") as f:
+                        f.write(vr.content)
+                    media_items.append(("video", local_path))
+                    print(f"Downloaded Pixabay video: {local_path} ({query})")
+    except Exception as e:
+        print(f"Pixabay video fetch error: {e}")
+
+    # 2) Fetch topic photos
+    try:
+        r = requests.get(
+            "https://pixabay.com/api/",
+            params={
+                "key": PIXABAY_API_KEY,
+                "q": query,
+                "image_type": "photo",
+                "per_page": 8,
+                "safesearch": "true",
+            },
+            timeout=15,
+        )
+        if r.ok:
+            for idx, hit in enumerate(r.json().get("hits", [])):
+                if len([m for m in media_items if m[0] == "image"]) >= max_photos:
+                    break
+                img_url = hit.get("largeImageURL") or hit.get("webformatURL")
+                if not img_url:
+                    continue
+                local_path = f"media_assets/img_{idx}.jpg"
+                ir = requests.get(img_url, timeout=20)
+                if ir.ok and len(ir.content) > 20_000:
+                    with open(local_path, "wb") as f:
+                        f.write(ir.content)
+                    media_items.append(("image", local_path))
+                    print(f"Downloaded Pixabay photo: {local_path} ({query})")
+    except Exception as e:
+        print(f"Pixabay photo fetch error: {e}")
+
+    return media_items
+
+
+# ---------------------------------------------------------------------------
 # Urdu script generation (Gemini with Groq failover)
 # ---------------------------------------------------------------------------
 def generate_urdu_script(source_name: str, title: str, summary: str) -> str:
@@ -158,52 +272,37 @@ def generate_urdu_script(source_name: str, title: str, summary: str) -> str:
         f"4. Closing CTA: end naturally with an Urdu follow call for Daily Pakistan Update."
     )
 
-    if not GEMINI_API_KEY:
-        print("Gemini script skipped: GEMINI_API_KEY is empty")
-    else:
+    if GEMINI_API_KEY:
         for model in ("gemini-3.5-flash-lite",):
             try:
                 url = (
                     "https://generativelanguage.googleapis.com/v1beta/models/"
                     f"{model}:generateContent?key={GEMINI_API_KEY}"
                 )
-                r = requests.post(
-                    url,
-                    json={"contents": [{"parts": [{"text": prompt}]}]},
-                    timeout=20,
-                )
+                r = requests.post(url, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=20)
                 if r.ok:
                     text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                     if text:
                         return text
-                print(f"Gemini ({model}) HTTP {r.status_code}: {r.text[:200]}")
             except Exception as e:
                 print(f"Gemini ({model}) script error: {e}")
 
-    if not GROQ_API_KEY:
-        print("Groq script skipped: GROQ_API_KEY is empty")
-    else:
+    if GROQ_API_KEY:
         for model in ("qwen/qwen3.8-27b",):
             try:
                 r = requests.post(
                     "https://api.groq.com/openai/v1/chat/completions",
                     headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
-                    json={
-                        "model": model,
-                        "messages": [{"role": "user", "content": prompt}],
-                        "temperature": 0.4,
-                    },
+                    json={"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0.4},
                     timeout=20,
                 )
                 if r.ok:
                     text = r.json()["choices"][0]["message"]["content"].strip()
                     if text:
                         return text
-                print(f"Groq ({model}) HTTP {r.status_code}: {r.text[:200]}")
             except Exception as e:
                 print(f"Groq ({model}) script error: {e}")
 
-    # Safe fallback if AI keys fail
     return f"اہم خبر۔ {title}۔ مزید تازہ ترین خبروں کے لیے ڈیلی پاکستان اپ ڈیٹ کو فالو کریں۔"
 
 
@@ -242,20 +341,15 @@ def build_topic_hashtags(title: str, summary: str) -> list[str]:
 
 
 def generate_reel_metadata(source_name: str, title: str, summary: str) -> tuple[str, list[str]]:
-    """Returns (trending_title, hashtags) tailored to the story."""
     fallback_tags = build_topic_hashtags(title, summary)
     fallback_title = title.strip()[:78]
 
     prompt = (
         f"You are a social media editor for 'Daily Pakistan Update' on Facebook Reels.\n"
-        f"Source: {source_name}\n"
-        f"Headline: {title}\n"
-        f"Summary: {summary}\n\n"
-        f"Return STRICT JSON with two keys:\n"
-        f'1. "title": a short, high-CTR trending Reel headline (max 9 words, no emojis, '
-        f'include the strongest searchable entity/keyword from the story).\n'
-        f'2. "hashtags": 6 to 8 relevant trending hashtags (PascalCase, starting with #, '
-        f'matching the actual topic—no generic spam).\n'
+        f"Source: {source_name}\nHeadline: {title}\nSummary: {summary}\n\n"
+        f'Return STRICT JSON with two keys:\n'
+        f'1. "title": short, high-CTR trending Reel headline (max 9 words, no emojis).\n'
+        f'2. "hashtags": 6 to 8 relevant trending hashtags (PascalCase, starting with #).\n'
     )
 
     raw_text = ""
@@ -265,11 +359,7 @@ def generate_reel_metadata(source_name: str, title: str, summary: str) -> tuple[
                 "https://generativelanguage.googleapis.com/v1beta/models/"
                 f"gemini-3.5-flash-lite:generateContent?key={GEMINI_API_KEY}"
             )
-            r = requests.post(
-                url,
-                json={"contents": [{"parts": [{"text": prompt}]}]},
-                timeout=20,
-            )
+            r = requests.post(url, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=20)
             if r.ok:
                 raw_text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
         except Exception as e:
@@ -280,11 +370,7 @@ def generate_reel_metadata(source_name: str, title: str, summary: str) -> tuple[
             r = requests.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
-                json={
-                    "model": "qwen/qwen3.8-27b",
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.4,
-                },
+                json={"model": "qwen/qwen3.8-27b", "messages": [{"role": "user", "content": prompt}], "temperature": 0.4},
                 timeout=20,
             )
             if r.ok:
@@ -316,16 +402,83 @@ def generate_reel_metadata(source_name: str, title: str, summary: str) -> tuple[
 
 
 # ---------------------------------------------------------------------------
-# Voiceover + Vertical 9:16 Video Rendering
+# Natural Pakistani Urdu Voiceover (Gemini Native TTS + edge-tts fallback)
 # ---------------------------------------------------------------------------
-async def make_urdu_voiceover(text: str, out_mp3: str = "voice.mp3") -> str:
-    communicate = edge_tts.Communicate(text, URDU_VOICE, rate="-5%")
+def make_gemini_urdu_voiceover(urdu_script: str, out_mp3: str = "voice.mp3") -> str | None:
+    if not GEMINI_API_KEY or not HAS_GENAI:
+        return None
+    try:
+        client = genai.Client(api_key=GEMINI_API_KEY)
+        prompt = (
+            "Read the following Urdu news script aloud in a clear, natural, "
+            "human-like Pakistani Urdu news-anchor tone with proper Urdu pronunciation, "
+            "natural breathing, and brief pauses at full stops:\n\n"
+            f"{urdu_script}"
+        )
+        response = client.models.generate_content(
+            model="gemini-2.5-flash-preview-tts",
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_modalities=["AUDIO"],
+                speech_config=types.SpeechConfig(
+                    voice_config=types.VoiceConfig(
+                        prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                            voice_name=GEMINI_TTS_VOICE
+                        )
+                    )
+                ),
+            ),
+        )
+        audio_bytes = response.candidates[0].content.parts[0].inline_data.data
+        raw_path = "voice_gemini.pcm"
+        with open(raw_path, "wb") as f:
+            f.write(audio_bytes)
+
+        # Convert Gemini PCM/audio output to MP3 via ffmpeg
+        try:
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", raw_path, "-c:a", "libmp3lame", "-b:a", "128k", out_mp3],
+                check=True,
+                stderr=subprocess.DEVNULL,
+            )
+        except subprocess.CalledProcessError:
+            # Handle raw 24kHz signed 16-bit little-endian PCM
+            subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-f", "s16le", "-ar", "24000", "-ac", "1",
+                    "-i", raw_path,
+                    "-c:a", "libmp3lame", "-b:a", "128k",
+                    out_mp3,
+                ],
+                check=True,
+            )
+        if os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 15_000:
+            print(f"Using Gemini Native TTS voice ({GEMINI_TTS_VOICE})")
+            return out_mp3
+    except Exception as e:
+        print(f"Gemini TTS failed, falling back to edge-tts: {e}")
+    return None
+
+
+async def make_edge_tts_fallback(text: str, out_mp3: str = "voice.mp3") -> str:
+    cleaned = (
+        text.replace("۔", "۔\n")
+        .replace("،", "، ")
+        .replace(":", " — ")
+        .strip()
+    )
+    communicate = edge_tts.Communicate(cleaned, FALLBACK_URDU_VOICE, rate="+2%", pitch="-2Hz")
     await communicate.save(out_mp3)
+    print(f"Using edge-tts fallback voice ({FALLBACK_URDU_VOICE})")
     return out_mp3
 
 
-MIN_REEL_SEC = 60.0
-MAX_REEL_SEC = 180.0
+def make_urdu_voiceover(text: str, out_mp3: str = "voice.mp3") -> str:
+    gemini_out = make_gemini_urdu_voiceover(text, out_mp3)
+    if gemini_out:
+        return gemini_out
+    return asyncio.run(make_edge_tts_fallback(text, out_mp3))
 
 
 def get_raw_audio_duration(mp3_path: str) -> float:
@@ -344,24 +497,19 @@ def get_audio_duration(mp3_path: str) -> float:
     return max(MIN_REEL_SEC, min(MAX_REEL_SEC, raw + 1.0))
 
 
-def build_reel_frame(photo: Image.Image, source_name: str, headline: str, out_png: str = "frame.png") -> str:
-    img = photo.convert("RGB")
-
-    # Blurred full-screen vertical background
-    bg = img.resize((REEL_W, REEL_H), Image.LANCZOS).filter(ImageFilter.GaussianBlur(radius=28))
-    overlay = Image.new("RGBA", (REEL_W, REEL_H), (0, 0, 0, 125))
-    bg = Image.alpha_composite(bg.convert("RGBA"), overlay)
-
-    # Sharp centered news photo
-    target_w = REEL_W - 60
-    ratio = target_w / img.width
-    target_h = min(820, int(img.height * ratio))
-    fg = img.resize((target_w, target_h), Image.LANCZOS)
-    fg_x = (REEL_W - target_w) // 2
-    fg_y = (REEL_H - target_h) // 2 - 90
-    bg.paste(fg, (fg_x, fg_y))
-
+# ---------------------------------------------------------------------------
+# Multi-Clip / Multi-Photo Vertical 9:16 Video Rendering
+# ---------------------------------------------------------------------------
+def build_overlay_png(source_name: str, headline: str, out_png: str = "overlay.png") -> str:
+    """Transparent 1080x1920 overlay with brand badge, source tag, accent bar, and headline."""
+    bg = Image.new("RGBA", (REEL_W, REEL_H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(bg)
+
+    # Dark gradient band behind bottom headline so text is readable over any clip
+    for y in range(int(REEL_H * 0.62), REEL_H):
+        alpha = int(200 * ((y - REEL_H * 0.62) / (REEL_H * 0.38)))
+        draw.line([(0, y), (REEL_W, y)], fill=(0, 0, 0, alpha))
+
     try:
         badge_font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 38)
         sub_font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 28)
@@ -377,8 +525,8 @@ def build_reel_frame(photo: Image.Image, source_name: str, headline: str, out_pn
     draw.rectangle([40, 198, 390, 248], fill=(220, 38, 38, 240))
     draw.text((60, 208), f"SOURCE: {source_name.upper()}", fill=(255, 255, 255), font=sub_font)
 
-    # Red accent bar below photo
-    bar_y = fg_y + target_h + 45
+    # Red accent bar near bottom
+    bar_y = 1380
     draw.rectangle([40, bar_y, REEL_W - 40, bar_y + 10], fill=(220, 38, 38, 255))
 
     # Wrapped headline
@@ -399,29 +547,95 @@ def build_reel_frame(photo: Image.Image, source_name: str, headline: str, out_pn
         draw.text((55, y), line, fill=(255, 255, 255), font=title_font)
         y += 62
 
-    bg.convert("RGB").save(out_png, "PNG")
+    bg.save(out_png, "PNG")
     return out_png
 
 
-def render_reel_mp4(frame_png: str, audio_mp3: str, duration: float, out_mp4: str = "reel.mp4") -> str:
-    frames = int(duration * 30)
-    vf = (
-        f"zoompan=z='min(zoom+0.0005,1.08)':d={frames}:"
-        f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={REEL_W}x{REEL_H}:fps=30"
-    )
+def make_image_frame(photo_path: str, out_png: str):
+    img = Image.open(photo_path).convert("RGB")
+    bg = img.resize((REEL_W, REEL_H), Image.LANCZOS).filter(ImageFilter.GaussianBlur(radius=28))
+    overlay = Image.new("RGBA", (REEL_W, REEL_H), (0, 0, 0, 115))
+    bg = Image.alpha_composite(bg.convert("RGBA"), overlay)
+
+    target_w = REEL_W - 40
+    ratio = target_w / img.width
+    target_h = min(1050, int(img.height * ratio))
+    fg = img.resize((target_w, target_h), Image.LANCZOS)
+    fg_x = (REEL_W - target_w) // 2
+    fg_y = (REEL_H - target_h) // 2 - 120
+    bg.paste(fg, (fg_x, fg_y))
+    bg.convert("RGB").save(out_png, "PNG")
+
+
+def render_segment_mp4(kind: str, src_path: str, dur: float, out_mp4: str):
+    if kind == "video":
+        vf = (
+            f"scale={REEL_W}:{REEL_H}:force_original_aspect_ratio=increase,"
+            f"crop={REEL_W}:{REEL_H},setsar=1,fps=30"
+        )
+        cmd = [
+            "ffmpeg", "-y",
+            "-stream_loop", "-1", "-i", src_path,
+            "-vf", vf,
+            "-t", f"{dur:.2f}",
+            "-an",
+            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+            out_mp4,
+        ]
+    else:
+        frame_png = out_mp4.replace(".mp4", "_frame.png")
+        make_image_frame(src_path, frame_png)
+        frames = max(30, int(dur * 30))
+        vf = (
+            f"zoompan=z='min(zoom+0.0008,1.08)':d={frames}:"
+            f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={REEL_W}x{REEL_H}:fps=30"
+        )
+        cmd = [
+            "ffmpeg", "-y",
+            "-loop", "1", "-i", frame_png,
+            "-vf", vf,
+            "-t", f"{dur:.2f}",
+            "-an",
+            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+            out_mp4,
+        ]
+    subprocess.run(cmd, check=True)
+
+
+def render_multiclip_reel_mp4(
+    assets: list[tuple[str, str]],
+    overlay_png: str,
+    audio_mp3: str,
+    total_duration: float,
+    out_mp4: str = "reel.mp4",
+) -> str:
+    os.makedirs("segments", exist_ok=True)
+    num_segments = max(1, int((total_duration + SEGMENT_SEC - 1) // SEGMENT_SEC))
+    seg_dur = total_duration / num_segments
+
+    concat_list_path = "segments/concat.txt"
+    with open(concat_list_path, "w", encoding="utf-8") as cf:
+        for i in range(num_segments):
+            kind, src_path = assets[i % len(assets)]
+            seg_mp4 = f"segments/seg_{i:02d}.mp4"
+            render_segment_mp4(kind, src_path, seg_dur, seg_mp4)
+            cf.write(f"file '{os.path.abspath(seg_mp4)}'\n")
+
+    # Concatenate segments, add overlay + audio
     filter_complex = (
-        f"[0:v]{vf}[vout];"
-        f"[1:a]apad=whole_dur={duration:.2f},atrim=0:{duration:.2f},asetpts=PTS-STARTPTS[aout]"
+        f"[0:v][1:v]overlay=0:0[vout];"
+        f"[2:a]apad=whole_dur={total_duration:.2f},atrim=0:{total_duration:.2f},asetpts=PTS-STARTPTS[aout]"
     )
     cmd = [
         "ffmpeg", "-y",
-        "-loop", "1", "-i", frame_png,
+        "-f", "concat", "-safe", "0", "-i", concat_list_path,
+        "-i", overlay_png,
         "-i", audio_mp3,
         "-filter_complex", filter_complex,
         "-map", "[vout]", "-map", "[aout]",
         "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "128k",
-        "-t", f"{duration:.2f}",
+        "-t", f"{total_duration:.2f}",
         "-movflags", "+faststart",
         out_mp4,
     ]
@@ -432,13 +646,9 @@ def render_reel_mp4(frame_png: str, audio_mp3: str, duration: float, out_mp4: st
 def upload_and_publish_reel(mp4_path: str, caption: str):
     base_url = f"https://graph.facebook.com/{GRAPH_VERSION}/{FB_PAGE_ID}/video_reels"
 
-    # Phase 1: Initialize Reel upload session
     start_resp = requests.post(
         base_url,
-        data={
-            "upload_phase": "start",
-            "access_token": FB_PAGE_ACCESS_TOKEN,
-        },
+        data={"upload_phase": "start", "access_token": FB_PAGE_ACCESS_TOKEN},
         timeout=60,
     )
     start_resp.raise_for_status()
@@ -449,7 +659,6 @@ def upload_and_publish_reel(mp4_path: str, caption: str):
         or f"https://rupload.facebook.com/video-upload/{GRAPH_VERSION}/{video_id}"
     )
 
-    # Phase 2: Upload MP4 binary
     file_size = os.path.getsize(mp4_path)
     with open(mp4_path, "rb") as f:
         upload_resp = requests.post(
@@ -465,7 +674,6 @@ def upload_and_publish_reel(mp4_path: str, caption: str):
     upload_resp.raise_for_status()
     print("Reel video uploaded:", upload_resp.text)
 
-    # Phase 3: Publish Reel
     finish_resp = requests.post(
         base_url,
         data={
@@ -497,6 +705,16 @@ def main():
         print("No authentic article photo found — skipping this Reel cycle.")
         return
 
+    article_photo_path = "article_photo.jpg"
+    photo.save(article_photo_path, "JPEG", quality=92)
+
+    # Gather multiple visuals for the same topic (article photo + Pixabay clips/photos)
+    assets: list[tuple[str, str]] = [("image", article_photo_path)]
+    search_query = build_visual_search_query(title, summary)
+    print(f"Pixabay search query for topic: '{search_query}'")
+    assets.extend(fetch_pixabay_media(search_query, max_videos=2, max_photos=3))
+    print(f"Total visual assets assembled: {len(assets)}")
+
     urdu_script = generate_urdu_script(source_name, title, summary)
     print("Urdu Script:", urdu_script)
 
@@ -506,7 +724,7 @@ def main():
 
     caption = f"{reel_title}\n\n{urdu_script}\n\nSource: {source_name}\n{' '.join(hashtags)}"
 
-    audio_path = asyncio.run(make_urdu_voiceover(urdu_script, "voice.mp3"))
+    audio_path = make_urdu_voiceover(urdu_script, "voice.mp3")
     if not os.path.exists(audio_path) or os.path.getsize(audio_path) < 15_000:
         raise RuntimeError(f"TTS audio too small/missing: {audio_path}")
 
@@ -516,13 +734,13 @@ def main():
         raise RuntimeError(f"Voiceover unexpectedly short ({raw_audio_sec:.2f}s); aborting publish.")
 
     duration = get_audio_duration(audio_path)
-    frame_path = build_reel_frame(photo, source_name, reel_title, "frame.png")
-    mp4_path = render_reel_mp4(frame_path, audio_path, duration, "reel.mp4")
+    overlay_png = build_overlay_png(source_name, reel_title, "overlay.png")
+    mp4_path = render_multiclip_reel_mp4(assets, overlay_png, audio_path, duration, "reel.mp4")
 
     upload_and_publish_reel(mp4_path, caption)
     seen.add(link)
     save_history(seen)
-    print("Done! Reel saved to history.")
+    print("Done! Multi-clip Reel saved to history.")
 
 
 if __name__ == "__main__":
