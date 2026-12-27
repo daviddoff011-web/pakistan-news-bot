@@ -28,7 +28,8 @@ jobs:
       - name: Run ASMR bot
         env:
           FB_PAGE_ID: ${{ secrets.ASMR_FB_PAGE_ID }}
-          FB_PAGE_TOKEN: ${{ secrets.ASMR_FB_PAGE_TOKEN }}
+          FB_PAGE_TOKEN: ${{ secrets.ASMR_FB_PAGE_ACCESS_TOKEN }}
+          FB_PAGE_ACCESS_TOKEN: ${{ secrets.ASMR_FB_PAGE_ACCESS_TOKEN }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           R2_ENDPOINT: https://${{ secrets.CF_ACCOUNT_ID }}.r2.cloudflarestorage.com
           R2_ACCESS_KEY: ${{ secrets.CF_API_TOKEN }}
