@@ -1,3 +1,53 @@
+name: ASMR Facebook 3x Daily Bot
+
+on:
+  schedule:
+    # 08:00 se 21:00 PKT tak har ghante check karega (UTC 03:00–16:00)
+    - cron: '0 3-16 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  post-asmr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install FFmpeg & dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          pip install boto3 requests
+
+      - name: Run ASMR bot
+        env:
+          FB_PAGE_ID: ${{ secrets.ASMR_FB_PAGE_ID }}
+          FB_PAGE_TOKEN: ${{ secrets.ASMR_FB_PAGE_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          R2_ENDPOINT: https://${{ secrets.CF_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          R2_ACCESS_KEY: ${{ secrets.CF_API_TOKEN }}
+          R2_SECRET_KEY: ${{ secrets.CF_API_TOKEN }}
+          R2_BUCKET: asmr-reels-queue
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          DELETE_AFTER_POST: "true"
+          FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' }}
+        run: python asmr_bot.py
+
+      - name: Commit history & schedule state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add posted_history.json schedule_state.json || true
+          git diff --cached --quiet || git commit -m "Update ASMR history & schedule state"
+          git push
 
 name: Daily ASMR Reel Bot (3x/day)
 
