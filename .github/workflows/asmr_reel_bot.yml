@@ -23,7 +23,7 @@ jobs:
       - name: Install FFmpeg & dependencies
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg
-          pip install boto3 requests
+          pip install boto3 requests edge-tts
 
       - name: Run ASMR bot
         env:
