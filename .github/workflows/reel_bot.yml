@@ -37,6 +37,11 @@ jobs:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           FB_GRAPH_VERSION: v27.0
           REEL_HISTORY_FILE: posted_reels.json
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY: ${{ secrets.R2_ACCESS_KEY }}
+          R2_SECRET_KEY: ${{ secrets.R2_SECRET_KEY }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          R2_BUCKET: ${{ secrets.NEWS_R2_BUCKET }}
         run: python reel_bot.py
 
       - name: Save posted Reels history
