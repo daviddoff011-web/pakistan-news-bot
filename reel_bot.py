@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import os
@@ -11,9 +12,9 @@ from pathlib import Path
 import boto3
 import requests
 
-GRAPH_VERSION = "v27.0"
-HISTORY_FILE = Path("posted_history.json")
-SCHEDULE_FILE = Path("schedule_state.json")
+GRAPH_VERSION = os.getenv("FB_GRAPH_VERSION", "v27.0").strip()
+HISTORY_FILE = Path(os.getenv("REEL_HISTORY_FILE", "posted_reels_history.json"))
+SCHEDULE_FILE = Path(os.getenv("REEL_SCHEDULE_FILE", "reel_schedule_state.json"))
 PKT = timezone(timedelta(hours=5))
 DEFAULT_DAYTIME_HOURS = [10, 14, 18]  # 10:00, 14:00, 18:00 PKT
 
@@ -25,17 +26,27 @@ def require_env(name: str) -> str:
     return val
 
 
+def get_fb_token() -> str:
+    token = (
+        os.getenv("FB_PAGE_ACCESS_TOKEN", "").strip()
+        or os.getenv("FB_PAGE_TOKEN", "").strip()
+    )
+    if not token:
+        raise RuntimeError("Missing FB_PAGE_ACCESS_TOKEN (or FB_PAGE_TOKEN)")
+    return token
+
+
 def load_json(path: Path, default: dict) -> dict:
     if path.exists():
         try:
             return json.loads(path.read_text(encoding="utf-8"))
         except Exception:
             pass
-    return default
+    return dict(default)
 
 
 def save_json(path: Path, data: dict) -> None:
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 def r2_client():
@@ -57,7 +68,6 @@ def r2_client():
 
 
 def fetch_best_daytime_hours(page_id: str, token: str) -> list[int]:
-    """Reads recent video views/timestamps and returns top 3 daytime PKT hours."""
     try:
         r = requests.get(
             f"https://graph.facebook.com/{GRAPH_VERSION}/{page_id}/videos",
@@ -117,7 +127,7 @@ def should_post_now(page_id: str, token: str, force: bool) -> tuple[bool, int, d
     target_hours = state.get("best_hours_pkt", DEFAULT_DAYTIME_HOURS)
 
     for h in target_hours:
-        if h not in posted_hours and abs(now_pkt.hour - h) == 0:
+        if h not in posted_hours and now_pkt.hour == h:
             return True, h, state
 
     return False, now_pkt.hour, state
@@ -141,11 +151,27 @@ def combo_hash(keys: list[str]) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def generate_caption(trigger_names: list[str]) -> str:
+async def _synth_urdu_tts(text: str, out_mp3: Path, voice: str = "ur-PK-AsadNeural") -> None:
+    import edge_tts
+
+    communicate = edge_tts.Communicate(text=text, voice=voice)
+    await communicate.save(str(out_mp3))
+
+
+def generate_urdu_voiceover(headline_text: str, out_mp3: Path) -> bool:
+    try:
+        asyncio.run(_synth_urdu_tts(headline_text, out_mp3))
+        return out_mp3.exists() and out_mp3.stat().st_size > 0
+    except Exception as exc:
+        print(f"edge-tts warning: {exc}")
+        return False
+
+
+def generate_news_reel_caption(sources: list[str]) -> str:
+    topic_hint = ", ".join(Path(s).stem.replace("_", " ") for s in sources)
     prompt = (
-        "Write a short, calming Facebook ASMR video caption (max 2 sentences) "
-        f"featuring these triggers: {', '.join(trigger_names)}. "
-        "Ask one gentle question to encourage comments and include 4 ASMR hashtags."
+        "Write a concise Facebook Reel caption for Daily Pakistan Update "
+        f"about Pakistan news ({topic_hint}). Include 1 short line + 5 relevant hashtags."
     )
 
     groq_key = os.getenv("GROQ_API_KEY", "").strip()
@@ -157,7 +183,7 @@ def generate_caption(trigger_names: list[str]) -> str:
                 json={
                     "model": "llama-3.1-8b-instant",
                     "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.7,
+                    "temperature": 0.6,
                 },
                 timeout=30,
             )
@@ -190,16 +216,14 @@ def generate_caption(trigger_names: list[str]) -> str:
             pass
 
     return (
-        f"3-minute HD ASMR: {', '.join(trigger_names)}. "
-        "Put on headphones — which sound relaxed you the most? "
-        "#ASMR #SleepASMR #SatisfyingSounds #Relaxation"
+        "تازہ ترین خبروں اور لمحہ بہ لمحہ اپڈیٹس کے لیے ڈیلی پاکستان کے ساتھ جڑے رہیے۔ "
+        "#DailyPakistanUpdate #PakistanNews #BreakingNews #UrduNews #Reels"
     )
 
 
-def build_vertical_asmr_video(clip_paths: list[Path], out_path: Path) -> None:
-    """Builds a 180s (3-min) 1080x1920 HD ASMR video with normalized stereo audio."""
-    segment_dur = 45
-    target_segments = 4  # 4 * 45s = 180s (3 minutes)
+def build_vertical_news_reel(clip_paths: list[Path], out_path: Path, voice_mp3: Path | None) -> None:
+    segment_dur = 30
+    target_segments = 3
     selected = [clip_paths[i % len(clip_paths)] for i in range(target_segments)]
 
     work_dir = out_path.parent
@@ -243,6 +267,7 @@ def build_vertical_asmr_video(clip_paths: list[Path], out_path: Path) -> None:
         encoding="utf-8",
     )
 
+    merged_video = work_dir / "merged.mp4"
     subprocess.run(
         [
             "ffmpeg",
@@ -257,70 +282,104 @@ def build_vertical_asmr_video(clip_paths: list[Path], out_path: Path) -> None:
             "copy",
             "-movflags",
             "+faststart",
-            str(out_path),
+            str(merged_video),
         ],
         check=True,
     )
 
+    if voice_mp3 and voice_mp3.exists():
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(merged_video),
+                "-i",
+                str(voice_mp3),
+                "-filter_complex",
+                "[0:a]volume=0.22[bg];[1:a]volume=1.15[vo];[bg][vo]amix=inputs=2:duration=first,loudnorm=I=-16:TP=-1.5:LRA=11[aout]",
+                "-map",
+                "0:v:0",
+                "-map",
+                "[aout]",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                str(out_path),
+            ],
+            check=True,
+        )
+    else:
+        out_path.write_bytes(merged_video.read_bytes())
 
-def upload_to_facebook_page(page_id: str, token: str, video_path: Path, description: str) -> str:
-    url = f"https://graph.facebook.com/{GRAPH_VERSION}/{page_id}/videos"
-    file_size = video_path.stat().st_size
 
-    init_resp = requests.post(
-        url,
-        data={
+def _raise_with_body(resp: requests.Response, phase: str) -> None:
+    if not resp.ok:
+        print(f"FB Reels {phase} error ({resp.status_code}): {resp.text}", file=sys.stderr)
+        resp.raise_for_status()
+
+
+def upload_and_publish_reel(page_id: str, token: str, video_path: Path, description: str) -> str:
+    reels_url = f"https://graph.facebook.com/{GRAPH_VERSION}/{page_id}/video_reels"
+
+    # 1. Start
+    start_resp = requests.post(
+        reels_url,
+        params={
             "upload_phase": "start",
-            "file_size": str(file_size),
             "access_token": token,
         },
         timeout=30,
     )
-    init_resp.raise_for_status()
-    init_data = init_resp.json()
-    session_id = init_data["upload_session_id"]
-    start_offset = int(init_data["start_offset"])
-    end_offset = int(init_data["end_offset"])
+    _raise_with_body(start_resp, "start")
+    start_data = start_resp.json()
+    video_id = start_data["video_id"]
+    upload_url = start_data.get("upload_url") or (
+        f"https://rupload.facebook.com/video-upload/{GRAPH_VERSION}/{video_id}"
+    )
 
+    # 2. Transfer
+    file_size = video_path.stat().st_size
     with video_path.open("rb") as fh:
-        while start_offset < end_offset:
-            fh.seek(start_offset)
-            chunk = fh.read(end_offset - start_offset)
-            chunk_resp = requests.post(
-                url,
-                data={
-                    "upload_phase": "transfer",
-                    "upload_session_id": session_id,
-                    "start_offset": str(start_offset),
-                    "access_token": token,
-                },
-                files={"video_file_chunk": ("chunk.mp4", chunk, "video/mp4")},
-                timeout=180,
-            )
-            chunk_resp.raise_for_status()
-            chunk_data = chunk_resp.json()
-            start_offset = int(chunk_data["start_offset"])
-            end_offset = int(chunk_data["end_offset"])
+        transfer_resp = requests.post(
+            upload_url,
+            headers={
+                "Authorization": f"OAuth {token}",
+                "offset": "0",
+                "file_size": str(file_size),
+                "Content-Type": "application/octet-stream",
+            },
+            data=fh,
+            timeout=300,
+        )
+    _raise_with_body(transfer_resp, "transfer")
 
+    # 3. Finish
     finish_resp = requests.post(
-        url,
-        data={
+        reels_url,
+        params={
             "upload_phase": "finish",
-            "upload_session_id": session_id,
+            "video_id": video_id,
+            "video_state": "PUBLISHED",
             "description": description,
             "access_token": token,
         },
         timeout=60,
     )
-    finish_resp.raise_for_status()
-    return str(finish_resp.json().get("id", ""))
+    _raise_with_body(finish_resp, "finish")
+    return str(video_id)
 
 
 def main() -> None:
     page_id = require_env("FB_PAGE_ID")
-    page_token = require_env("FB_PAGE_TOKEN")
+    page_token = get_fb_token()
     bucket = require_env("R2_BUCKET")
-    delete_after_post = os.getenv("DELETE_AFTER_POST", "true").lower() == "true"
+    delete_after_post = os.getenv("DELETE_AFTER_POST", "false").lower() == "true"
     force_run = os.getenv("FORCE_RUN", "false").lower() == "true"
 
     post_now, current_hour, state = should_post_now(page_id, page_token, force_run)
@@ -338,14 +397,14 @@ def main() -> None:
     s3 = r2_client()
     candidates = list_candidate_clips(s3, bucket, posted_set)
     if not candidates:
-        print("No new unposted ASMR clips in R2 bucket. Skipping to avoid repeats.")
+        print("No new unposted news clips in R2 bucket. Skipping.")
         return
 
     random.shuffle(candidates)
-    chosen_keys = candidates[:4]
+    chosen_keys = candidates[:3]
     h = combo_hash(chosen_keys)
     if h in posted_combos:
-        print("This clip combination was already posted. Skipping to avoid repeats.")
+        print("This clip combination was already posted. Skipping.")
         return
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -356,14 +415,18 @@ def main() -> None:
             s3.download_file(bucket, key, str(dst))
             local_clips.append(dst)
 
-        out_video = tmp_dir / "asmr_3min_9x16_hd.mp4"
-        build_vertical_asmr_video(local_clips, out_video)
+        voice_mp3 = tmp_dir / "urdu_voice.mp3"
+        has_voice = generate_urdu_voiceover(
+            "ڈیلی پاکستان اپڈیٹ: تازہ ترین خبروں کے ساتھ۔",
+            voice_mp3,
+        )
 
-        triggers = [Path(k).stem.replace("_", " ") for k in chosen_keys]
-        caption = generate_caption(triggers)
+        out_reel = tmp_dir / "daily_pakistan_reel.mp4"
+        build_vertical_news_reel(local_clips, out_reel, voice_mp3 if has_voice else None)
 
-        video_id = upload_to_facebook_page(page_id, page_token, out_video, caption)
-        print(f"Published 3-min HD ASMR video ID: {video_id}")
+        caption = generate_news_reel_caption(chosen_keys)
+        video_id = upload_and_publish_reel(page_id, page_token, out_reel, caption)
+        print(f"Published Daily Pakistan Update Reel ID: {video_id}")
 
         if delete_after_post:
             for key in chosen_keys:
