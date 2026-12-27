@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import os
 import re
@@ -287,6 +288,10 @@ def fetch_pixabay_media(query: str, max_videos: int = 2, max_photos: int = 2) ->
         print(f"Pixabay photo fetch error: {e}")
 
     return media_items
+
+
+# ---------------------------------------------------------------------------
+# Urdu Script & Metadata Generation
 # ---------------------------------------------------------------------------
 def generate_urdu_script(source_name: str, title: str, summary: str) -> str:
     prompt = (
@@ -353,7 +358,6 @@ def generate_urdu_script(source_name: str, title: str, summary: str) -> str:
             except Exception as e:
                 print(f"Groq ({model}) script error: {e}")
 
-    # Expanded fallback so TTS still clears the 20s gate if both LLMs return short text
     base_fact = summary.strip() or title.strip()
     return (
         f"خواتین و حضرات، کیا آپ جانتے ہیں کہ اس خبر کے پاکستان کے عوام اور اداروں پر کیا اثرات مرتب ہو سکتے ہیں؟ "
@@ -363,6 +367,7 @@ def generate_urdu_script(source_name: str, title: str, summary: str) -> str:
         f"ناظرین، مزید تفصیلات اور لمحہ بہ لمحہ اپ ڈیٹس سامنے آ رہی ہیں جن پر ہماری ٹیم نظر رکھے ہوئے ہے۔ "
         f"مزید مستند اور تازہ ترین خبروں کے لیے ڈیلی پاکستان اپ ڈیٹ کو فالو اور سبسکرائب ضرور کیجیے۔"
     )
+
 
 BASE_HASHTAGS = [
     "#PakistanNews",
@@ -494,7 +499,6 @@ def make_gemini_urdu_voiceover(urdu_script: str, out_mp3: str = "voice.mp3") -> 
             print(f"Gemini TTS HTTP {r.status_code}: {r.text[:300]}")
             return None
 
-        import base64
         data = r.json()
         b64_audio = data["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
         audio_bytes = base64.b64decode(b64_audio)
@@ -573,7 +577,6 @@ def build_overlay_png(source_name: str, headline: str, out_png: str = "overlay.p
     bg = Image.new("RGBA", (REEL_W, REEL_H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(bg)
 
-    # Dark gradient band behind bottom headline so text is readable over any clip
     for y in range(int(REEL_H * 0.62), REEL_H):
         alpha = int(200 * ((y - REEL_H * 0.62) / (REEL_H * 0.38)))
         draw.line([(0, y), (REEL_W, y)], fill=(0, 0, 0, alpha))
@@ -585,19 +588,15 @@ def build_overlay_png(source_name: str, headline: str, out_png: str = "overlay.p
     except Exception:
         badge_font = sub_font = title_font = ImageFont.load_default()
 
-    # Top brand badge
     draw.rectangle([40, 110, 625, 185], fill=(0, 102, 51, 240))
     draw.text((65, 127), "DAILY PAKISTAN UPDATE", fill=(255, 255, 255), font=badge_font)
 
-    # Source tag
     draw.rectangle([40, 198, 390, 248], fill=(220, 38, 38, 240))
     draw.text((60, 208), f"SOURCE: {source_name.upper()}", fill=(255, 255, 255), font=sub_font)
 
-    # Red accent bar near bottom
     bar_y = 1380
     draw.rectangle([40, bar_y, REEL_W - 40, bar_y + 10], fill=(220, 38, 38, 255))
 
-    # Wrapped headline
     words = headline.split()
     lines, cur = [], ""
     for w in words:
@@ -689,15 +688,14 @@ def render_multiclip_reel_mp4(
             render_segment_mp4(kind, src_path, seg_dur, seg_mp4)
             cf.write(f"file '{os.path.abspath(seg_mp4)}'\n")
 
-    # Concatenate segments, add overlay + audio
     filter_complex = (
-        f"[0:v][1:v]overlay=0:0[vout];"
+        f"[0:v][1:v]overlay=0:0:shortest=1[vout];"
         f"[2:a]apad=whole_dur={total_duration:.2f},atrim=0:{total_duration:.2f},asetpts=PTS-STARTPTS[aout]"
     )
     cmd = [
         "ffmpeg", "-y",
         "-f", "concat", "-safe", "0", "-i", concat_list_path,
-        "-i", overlay_png,
+        "-loop", "1", "-i", overlay_png,
         "-i", audio_mp3,
         "-filter_complex", filter_complex,
         "-map", "[vout]", "-map", "[aout]",
@@ -719,7 +717,10 @@ def upload_and_publish_reel(mp4_path: str, caption: str):
         data={"upload_phase": "start", "access_token": FB_PAGE_ACCESS_TOKEN},
         timeout=60,
     )
+    if not start_resp.ok:
+        print("FB start error:", start_resp.status_code, start_resp.text)
     start_resp.raise_for_status()
+
     start_data = start_resp.json()
     video_id = start_data["video_id"]
     upload_url = (
@@ -739,6 +740,8 @@ def upload_and_publish_reel(mp4_path: str, caption: str):
             data=f.read(),
             timeout=120,
         )
+    if not upload_resp.ok:
+        print("FB upload error:", upload_resp.status_code, upload_resp.text)
     upload_resp.raise_for_status()
     print("Reel video uploaded:", upload_resp.text)
 
@@ -753,6 +756,8 @@ def upload_and_publish_reel(mp4_path: str, caption: str):
         },
         timeout=60,
     )
+    if not finish_resp.ok:
+        print("FB finish error:", finish_resp.status_code, finish_resp.text)
     finish_resp.raise_for_status()
     print("Reel published:", finish_resp.text)
     return finish_resp.json()
@@ -776,7 +781,6 @@ def main():
     article_photo_path = "article_photo.jpg"
     photo.save(article_photo_path, "JPEG", quality=92)
 
-    # Gather multiple visuals for the same topic (article photo + Pixabay clips/photos)
     assets: list[tuple[str, str]] = [("image", article_photo_path)]
     search_query = build_visual_search_query(title, summary)
     print(f"Pixabay search query for topic: '{search_query}'")
@@ -808,7 +812,6 @@ def main():
     upload_and_publish_reel(mp4_path, caption)
     seen.add(link)
     save_history(seen)
-    print("Done! Multi-clip Reel saved to history.")
 
 
 if __name__ == "__main__":
