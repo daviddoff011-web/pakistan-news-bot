@@ -177,4 +177,296 @@ def generate_urdu_voiceover(headline_text: str, out_mp3: Path) -> bool:
 def generate_news_reel_caption(sources: list[str]) -> str:
     topic_hint = ", ".join(Path(s).stem.replace("_", " ") for s in sources)
     prompt = (
-        "Write a concise Facebook Reel caption for Daily
+        "Write a concise Facebook Reel caption for Daily Pakistan Update "
+        f"about Pakistan news ({topic_hint}). Include 1 short line + 5 relevant hashtags."
+    )
+
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    if groq_key:
+        try:
+            r = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {groq_key}"},
+                json={
+                    "model": "llama-3.1-8b-instant",
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.6,
+                },
+                timeout=30,
+            )
+            if r.ok:
+                text = r.json()["choices"][0]["message"]["content"].strip()
+                if text:
+                    return text
+        except Exception:
+            pass
+
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if gemini_key:
+        try:
+            r = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}",
+                json={"contents": [{"parts": [{"text": prompt}]}]},
+                timeout=30,
+            )
+            if r.ok:
+                parts = (
+                    r.json()
+                    .get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [])
+                )
+                text = "".join(p.get("text", "") for p in parts).strip()
+                if text:
+                    return text
+        except Exception:
+            pass
+
+    return (
+        "تازہ ترین خبروں اور لمحہ بہ لمحہ اپڈیٹس کے لیے ڈیلی پاکستان کے ساتھ جڑے رہیے۔ "
+        "#DailyPakistanUpdate #PakistanNews #BreakingNews #UrduNews #Reels"
+    )
+
+
+def build_vertical_news_reel(clip_paths: list[Path], out_path: Path, voice_mp3: Path | None) -> None:
+    segment_dur = 30
+    target_segments = 3
+    selected = [clip_paths[i % len(clip_paths)] for i in range(target_segments)]
+
+    work_dir = out_path.parent
+    normalized: list[Path] = []
+
+    for idx, src in enumerate(selected):
+        seg = work_dir / f"seg_{idx}.mp4"
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-stream_loop",
+            "-1",
+            "-i",
+            str(src),
+            "-t",
+            str(segment_dur),
+            "-vf",
+            "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30",
+            "-af",
+            "aformat=sample_rates=48000:channel_layouts=stereo,loudnorm=I=-16:TP=-1.5:LRA=11",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            str(seg),
+        ]
+        subprocess.run(cmd, check=True)
+        normalized.append(seg)
+
+    concat_list = work_dir / "concat.txt"
+    concat_list.write_text(
+        "\n".join(f"file '{p.as_posix()}'" for p in normalized) + "\n",
+        encoding="utf-8",
+    )
+
+    merged_video = work_dir / "merged.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(concat_list),
+            "-c",
+            "copy",
+            "-movflags",
+            "+faststart",
+            str(merged_video),
+        ],
+        check=True,
+    )
+
+    if voice_mp3 and voice_mp3.exists():
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(merged_video),
+                "-i",
+                str(voice_mp3),
+                "-filter_complex",
+                "[0:a]volume=0.22[bg];[1:a]volume=1.15[vo];[bg][vo]amix=inputs=2:duration=first,loudnorm=I=-16:TP=-1.5:LRA=11[aout]",
+                "-map",
+                "0:v:0",
+                "-map",
+                "[aout]",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                str(out_path),
+            ],
+            check=True,
+        )
+    else:
+        out_path.write_bytes(merged_video.read_bytes())
+
+
+def _raise_with_body(resp: requests.Response, phase: str) -> None:
+    if not resp.ok:
+        print(f"FB Reels {phase} error ({resp.status_code}): {resp.text}", file=sys.stderr)
+        resp.raise_for_status()
+
+
+def upload_and_publish_reel(page_id: str, token: str, video_path: Path, description: str) -> str:
+    reels_url = f"https://graph.facebook.com/{GRAPH_VERSION}/{page_id}/video_reels"
+
+    # 1. Start
+    start_resp = requests.post(
+        reels_url,
+        params={
+            "upload_phase": "start",
+            "access_token": token,
+        },
+        timeout=30,
+    )
+    _raise_with_body(start_resp, "start")
+    start_data = start_resp.json()
+    video_id = start_data["video_id"]
+    upload_url = start_data.get("upload_url") or (
+        f"https://rupload.facebook.com/video-upload/{GRAPH_VERSION}/{video_id}"
+    )
+
+    # 2. Transfer
+    file_size = video_path.stat().st_size
+    with video_path.open("rb") as fh:
+        transfer_resp = requests.post(
+            upload_url,
+            headers={
+                "Authorization": f"OAuth {token}",
+                "offset": "0",
+                "file_size": str(file_size),
+                "Content-Type": "application/octet-stream",
+            },
+            data=fh,
+            timeout=300,
+        )
+    _raise_with_body(transfer_resp, "transfer")
+
+    # 3. Finish
+    finish_resp = requests.post(
+        reels_url,
+        params={
+            "upload_phase": "finish",
+            "video_id": video_id,
+            "video_state": "PUBLISHED",
+            "description": description,
+            "access_token": token,
+        },
+        timeout=60,
+    )
+    _raise_with_body(finish_resp, "finish")
+    return str(video_id)
+
+
+def main() -> None:
+    page_id = require_env("FB_PAGE_ID")
+    page_token = get_fb_token()
+    bucket = require_env("R2_BUCKET")
+    delete_after_post = os.getenv("DELETE_AFTER_POST", "false").lower() == "true"
+    force_run = os.getenv("FORCE_RUN", "false").lower() == "true"
+
+    post_now, current_hour, state = should_post_now(page_id, page_token, force_run)
+    if not post_now:
+        print(
+            f"Not a scheduled best slot ({current_hour}:00 PKT). "
+            f"Today's slots: {state.get('best_hours_pkt')}. Skipping."
+        )
+        return
+
+    history = load_json(HISTORY_FILE, {"posted_keys": [], "posted_combos": [], "runs": []})
+    if not isinstance(history.get("posted_keys"), list):
+        history["posted_keys"] = []
+    if not isinstance(history.get("posted_combos"), list):
+        history["posted_combos"] = []
+    if not isinstance(history.get("runs"), list):
+        history["runs"] = []
+
+    posted_set = set(history["posted_keys"])
+    posted_combos = set(history["posted_combos"])
+
+    s3 = r2_client()
+    candidates = list_candidate_clips(s3, bucket, posted_set)
+    if not candidates:
+        print("No new unposted news clips in R2 bucket. Skipping.")
+        return
+
+    random.shuffle(candidates)
+    chosen_keys = candidates[:3]
+    h = combo_hash(chosen_keys)
+    if h in posted_combos:
+        print("This clip combination was already posted. Skipping.")
+        return
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        local_clips: list[Path] = []
+        for idx, key in enumerate(chosen_keys):
+            dst = tmp_dir / f"in_{idx}_{Path(key).name}"
+            s3.download_file(bucket, key, str(dst))
+            local_clips.append(dst)
+
+        voice_mp3 = tmp_dir / "urdu_voice.mp3"
+        has_voice = generate_urdu_voiceover(
+            "ڈیلی پاکستان اپڈیٹ: تازہ ترین خبروں کے ساتھ۔",
+            voice_mp3,
+        )
+
+        out_reel = tmp_dir / "daily_pakistan_reel.mp4"
+        build_vertical_news_reel(local_clips, out_reel, voice_mp3 if has_voice else None)
+
+        caption = generate_news_reel_caption(chosen_keys)
+        video_id = upload_and_publish_reel(page_id, page_token, out_reel, caption)
+        print(f"Published Daily Pakistan Update Reel ID: {video_id}")
+
+        if delete_after_post:
+            for key in chosen_keys:
+                s3.delete_object(Bucket=bucket, Key=key)
+                print(f"Deleted from R2: {key}")
+
+    history["posted_keys"] = list(dict.fromkeys(history["posted_keys"] + chosen_keys))
+    history["posted_combos"] = list(dict.fromkeys(history["posted_combos"] + [h]))
+    history["runs"].append(
+        {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "pkt_hour": current_hour,
+            "video_id": video_id,
+            "sources": chosen_keys,
+        }
+    )
+    save_json(HISTORY_FILE, history)
+
+    if current_hour not in state.get("posted_hours", []):
+        state.setdefault("posted_hours", []).append(current_hour)
+        save_json(SCHEDULE_FILE, state)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
