@@ -24,8 +24,7 @@ DAILY_TARGET_REELS = int(os.getenv("DAILY_TARGET_REELS", "5"))
 DEFAULT_REEL_HOURS_PKT = [9, 12, 15, 18, 21]
 
 MIN_DURATION_SEC = float(os.getenv("MIN_REEL_DURATION_SEC", "90"))
-TARGET_DURATION_SEC = float(os.getenv("TARGET_REEL_DURATION_SEC", "110"))
-MAX_DURATION_SEC = float(os.getenv("MAX_REEL_DURATION_SEC", "130"))
+MAX_DURATION_SEC = float(os.getenv("MAX_REEL_DURATION_SEC", "135"))
 
 NEWS_FEEDS = [
     ("Geo", "https://www.geo.tv/rss/1/1"),
@@ -90,8 +89,16 @@ def strip_sources(text: str) -> str:
 
 
 def _has_urdu_script(text: str) -> bool:
-    urdu_chars = re.findall(r"[\u0600-\u06FF]", text or "")
-    return len(urdu_chars) >= 40
+    return len(re.findall(r"[\u0600-\u06FF]", text or "")) >= 20
+
+
+def _has_raqm() -> bool:
+    try:
+        from PIL import features
+
+        return bool(features.check("raqm"))
+    except Exception:
+        return False
 
 
 def _shape_urdu(text: str) -> str:
@@ -103,6 +110,67 @@ def _shape_urdu(text: str) -> str:
         return get_display(reshaped)
     except Exception:
         return text
+
+
+def _load_urdu_font(size: int = 42) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = [
+        "/usr/share/fonts/truetype/noto/NotoNastaliqUrdu-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+    ]
+    for fp in candidates:
+        if Path(fp).exists():
+            try:
+                return ImageFont.truetype(fp, size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def _draw_urdu_centered(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    box_w: int,
+    box_h: int,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    fill: str,
+) -> None:
+    clean = strip_sources(text).strip()
+    if not clean:
+        return
+
+    if _has_raqm():
+        try:
+            bbox = draw.textbbox((0, 0), clean, font=font, direction="rtl", language="ur")
+            tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+            x = max(24, (box_w - tw) // 2 - bbox[0])
+            y = max(18, (box_h - th) // 2 - bbox[1])
+            draw.text((x, y), clean, fill=fill, font=font, direction="rtl", language="ur")
+            return
+        except Exception:
+            pass
+
+    shaped = _shape_urdu(clean)
+    bbox = draw.textbbox((0, 0), shaped, font=font)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    x = max(24, (box_w - tw) // 2 - bbox[0])
+    y = max(18, (box_h - th) // 2 - bbox[1])
+    draw.text((x, y), shaped, fill=fill, font=font)
+
+
+def resolve_logo_path() -> Path | None:
+    candidates = [
+        LOGO_PATH,
+        Path("dpu_logo.png"),
+        Path("DPU Daily Pakistan Update Logo.png"),
+        Path("assets/logo.png"),
+    ]
+    for p in candidates:
+        if p.exists() and p.is_file():
+            return p
+    print("WARNING: Logo file not found! Upload it to assets/dpu_logo.png")
+    return None
 
 
 def fetch_article_excerpt(url: str) -> str:
@@ -118,9 +186,9 @@ def fetch_article_excerpt(url: str) -> str:
             t = _clean_text(p)
             if len(t) >= 45:
                 parts.append(t)
-            if len(" ".join(parts)) >= 700:
+            if len(" ".join(parts)) >= 650:
                 break
-        return strip_sources(" ".join(parts)[:700])
+        return strip_sources(" ".join(parts)[:650])
     except Exception:
         return ""
 
@@ -142,7 +210,7 @@ def fetch_latest_pakistan_news(limit: int = 10) -> list[dict]:
                 combined = strip_sources(f"{desc} {detail}".strip())
                 title_clean = strip_sources(title)
                 if title_clean and not title_clean.startswith("http"):
-                    items.append({"title": title_clean, "detail": combined[:550]})
+                    items.append({"title": title_clean, "detail": combined[:500]})
         except Exception:
             continue
 
@@ -168,7 +236,7 @@ def _llm_generate_json(prompt: str) -> dict | None:
                 json={
                     "model": "llama-3.3-70b-versatile",
                     "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.65,
+                    "temperature": 0.6,
                 },
                 timeout=45,
             )
@@ -205,76 +273,82 @@ def _llm_generate_json(prompt: str) -> dict | None:
     return None
 
 
-def build_news_reel_package(news_items: list[dict]) -> dict:
-    briefs = "\n".join(
-        f"- {n['title']}: {n['detail']}" for n in news_items[:6]
-    )
+def build_segmented_reel_package(news_items: list[dict]) -> dict:
+    briefs = "\n".join(f"- {n['title']}: {n['detail']}" for n in news_items[:6])
 
     prompt = (
-        "You are an expert Pakistani Urdu news anchor.\n"
-        "Convert the following news details into a 100% PURE URDU script (اردو رسم الخط ONLY).\n"
+        "You are an expert Pakistani Urdu news reel producer.\n"
+        "Create a 5-segment Urdu news reel script (~100-120 seconds total spoken).\n"
         "STRICT RULES:\n"
-        "1. Do NOT write ANY English sentences in hook_urdu, narration_urdu, or caption.\n"
-        "2. Translate every fact naturally into clear Pakistani Urdu (~200-240 words, 95-120 seconds spoken).\n"
-        "3. Do NOT mention any channel, website, reporter, or source name.\n"
-        "4. Only clip_queries must be in English.\n\n"
+        "1. Every segment MUST have its own matching clip_query (concrete English stock video search query).\n"
+        "2. text_urdu and label_urdu MUST be 100% PURE URDU script (no English sentences).\n"
+        "3. NEVER mention any channel, website, reporter, or source name.\n"
+        "4. Segment 1 = strong hook + first story. Segments 2-4 = detailed news points. Segment 5 = impact + CTA.\n\n"
         f"News details:\n{briefs}\n\n"
-        "Return STRICT JSON with keys:\n"
-        '- "hook_urdu": 1 short punchy Urdu hook\n'
-        '- "narration_urdu": full detailed Urdu narration (pure Urdu script)\n'
-        '- "clip_queries": list of 5 concise English stock-video search queries\n'
-        '- "caption": short Urdu caption + 5 hashtags'
+        "Return STRICT JSON:\n"
+        "{\n"
+        '  "segments": [\n'
+        '    {"label_urdu": "بڑی خبر", "text_urdu": "...", "clip_query": "..."},\n'
+        '    {"label_urdu": "معیشت", "text_urdu": "...", "clip_query": "..."},\n'
+        '    {"label_urdu": "حکومتی فیصلہ", "text_urdu": "...", "clip_query": "..."},\n'
+        '    {"label_urdu": "عوامی اثر", "text_urdu": "...", "clip_query": "..."},\n'
+        '    {"label_urdu": "آگے کیا ہوگا", "text_urdu": "...", "clip_query": "..."}\n'
+        "  ],\n"
+        '  "caption": "اردو کیپشن + 5 ہیش ٹیگز"\n'
+        "}"
     )
 
-    for _ in range(2):
-        parsed = _llm_generate_json(prompt)
-        if parsed and isinstance(parsed.get("narration_urdu"), str):
-            narration = strip_sources(parsed["narration_urdu"])
-            hook = strip_sources(str(parsed.get("hook_urdu") or "پاکستان کی اہم خبریں، مکمل تفصیل آخر تک سنیں!"))
-            if _has_urdu_script(narration):
-                queries = parsed.get("clip_queries")
-                if not isinstance(queries, list) or len(queries) < 4:
-                    queries = [
-                        "pakistan city traffic aerial",
-                        "stock market trading screen",
-                        "government building architecture",
-                        "cricket stadium lights crowd",
-                        "business office meeting room",
-                    ]
-                return {
-                    "hook_urdu": hook if _has_urdu_script(hook) else "پاکستان کی یہ بڑی خبر ضرور سنیں!",
-                    "narration_urdu": narration,
-                    "clip_queries": [str(q) for q in queries[:5]],
-                    "caption": strip_sources(
-                        str(
-                            parsed.get("caption")
-                            or "پاکستان کی تازہ ترین اور اہم ترین خبروں کی مکمل تفصیل۔ #PakistanNews #UrduNews #BreakingNews #Reels #Pakistan"
-                        )
-                    ),
-                }
+    parsed = _llm_generate_json(prompt)
+    segments: list[dict] = []
+    if parsed and isinstance(parsed.get("segments"), list):
+        for seg in parsed["segments"][:5]:
+            if not isinstance(seg, dict):
+                continue
+            txt = strip_sources(str(seg.get("text_urdu") or "").strip())
+            lbl = strip_sources(str(seg.get("label_urdu") or "تازہ اپڈیٹ").strip())
+            qry = str(seg.get("clip_query") or "pakistan city traffic").strip()
+            if _has_urdu_script(txt):
+                segments.append({"label_urdu": lbl, "text_urdu": txt, "clip_query": qry})
 
-    # Pure Urdu fallback (NO English text ever goes to voiceover)
-    return {
-        "hook_urdu": "پاکستان کی اہم پیش رفت، آخر تک ضرور سنیں!",
-        "narration_urdu": (
-            "السلام علیکم، تازہ ترین خبروں کی مکمل تفصیل کے ساتھ۔ "
-            "ملک میں معاشی، سیاسی اور عوامی معاملات پر متعدد اہم پیش رفت سامنے آئی ہیں۔ "
-            "حکومتی اور معاشی سطح پر جاری فیصلوں کا براہِ راست اثر مہنگائی، کاروبار اور روزمرہ زندگی پر پڑ رہا ہے۔ "
-            "توانائی، تجارت اور عوامی سہولیات کے حوالے سے متعلقہ ادارے نئے اقدامات پر کام کر رہے ہیں "
-            "تاکہ آنے والے دنوں میں شہریوں کو بہتر ریلیف فراہم کیا جا سکے۔ "
-            "دوسری جانب کھیلوں، ٹیکنالوجی اور علاقائی صورتحال میں بھی اہم تبدیلیاں دیکھی جا رہی ہیں۔ "
-            "ماہرین کا کہنا ہے کہ آنے والے ہفتے ملکی سمت کے لیے نہایت اہم ثابت ہوں گے۔ "
-            "مزید تازہ ترین اور مستند خبروں کے لیے اس پیج کو فالو کریں، ویڈیو کو شیئر کریں اور کمنٹ میں اپنی رائے ضرور دیں۔"
-        ),
-        "clip_queries": [
-            "city highway traffic night",
-            "financial charts economy",
-            "government press briefing",
-            "business conference discussion",
-            "urban skyline sunset",
-        ],
-        "caption": "پاکستان کی تازہ ترین خبروں کی مکمل تفصیل۔ #PakistanNews #UrduNews #BreakingNews #Reels #Pakistan",
-    }
+    fallback_segments = [
+        {
+            "label_urdu": "یہ خبر آخر تک سنیں",
+            "text_urdu": "پاکستان کی اہم خبروں کی مکمل تفصیل جو ہر شہری کے لیے جاننا ضروری ہے۔ پہلی بڑی پیش رفت ملکی معیشت اور روزمرہ اخراجات سے جڑی ہے۔",
+            "clip_query": "city highway traffic aerial",
+        },
+        {
+            "label_urdu": "معاشی صورتحال",
+            "text_urdu": "مارکیٹ اور تجارتی حلقوں کے مطابق قیمتوں، ڈالر اور درآمدات کے حوالے سے نئی صورتحال سامنے آئی ہے جس کا اثر کاروبار پر پڑ رہا ہے۔",
+            "clip_query": "stock market trading screen",
+        },
+        {
+            "label_urdu": "انتظامی اقدامات",
+            "text_urdu": "متعلقہ اداروں کی جانب سے توانائی، ٹرانسپورٹ اور عوامی سہولیات کو بہتر بنانے کے لیے نئے اقدامات اور بریفنگز جاری ہیں۔",
+            "clip_query": "government building architecture",
+        },
+        {
+            "label_urdu": "علاقائی و سماجی اثر",
+            "text_urdu": "مختلف شہروں میں شہریوں اور ماہرین کا کہنا ہے کہ پالیسیوں پر بروقت عملدرآمد سے ہی مہنگائی میں کمی ممکن ہو سکتی ہے۔",
+            "clip_query": "business office meeting discussion",
+        },
+        {
+            "label_urdu": "اپنی رائے دیں",
+            "text_urdu": "آنے والے دنوں میں مزید اپڈیٹس کے لیے اس پیج کو فالو کریں، ویڈیو شیئر کریں اور کمنٹ میں اپنی رائے ضرور لکھیں۔",
+            "clip_query": "city skyline sunset",
+        },
+    ]
+
+    while len(segments) < 5:
+        segments.append(fallback_segments[len(segments)])
+
+    caption = strip_sources(
+        str(
+            (parsed or {}).get("caption")
+            or "پاکستان کی تازہ ترین اور اہم خبروں کی مکمل تفصیل۔ #PakistanNews #UrduNews #BreakingNews #Reels #Pakistan"
+        )
+    )
+
+    return {"segments": segments[:5], "caption": caption}
 
 
 def _probe_duration(media_path: Path) -> float:
@@ -299,22 +373,19 @@ def _probe_duration(media_path: Path) -> float:
         return 0.0
 
 
-def fetch_stock_clips_for_news(queries: list[str], out_dir: Path, target_count: int = 5) -> list[Path]:
+def fetch_clip_for_query(query: str, out_path: Path, idx: int) -> Path:
     pexels_key = os.getenv("PEXELS_API_KEY", "").strip()
     pixabay_key = os.getenv("PIXABAY_API_KEY", "").strip()
-    clips: list[Path] = []
 
     if pexels_key:
-        for idx, query in enumerate(queries[:target_count]):
-            try:
-                r = requests.get(
-                    "https://api.pexels.com/videos/search",
-                    headers={"Authorization": pexels_key},
-                    params={"query": query, "per_page": 5, "orientation": "portrait"},
-                    timeout=20,
-                )
-                if not r.ok:
-                    continue
+        try:
+            r = requests.get(
+                "https://api.pexels.com/videos/search",
+                headers={"Authorization": pexels_key},
+                params={"query": query, "per_page": 5, "orientation": "portrait"},
+                timeout=20,
+            )
+            if r.ok:
                 for vid in r.json().get("videos", []):
                     files = sorted(
                         [vf for vf in vid.get("video_files", []) if vf.get("link")],
@@ -323,79 +394,65 @@ def fetch_stock_clips_for_news(queries: list[str], out_dir: Path, target_count: 
                     )
                     if not files:
                         continue
-                    dst = out_dir / f"pexels_{idx}.mp4"
                     dl = requests.get(files[0]["link"], timeout=60)
                     if dl.ok and len(dl.content) > 200_000:
-                        dst.write_bytes(dl.content)
-                        if _probe_duration(dst) >= 3.0:
-                            clips.append(dst)
-                            break
-            except Exception:
-                continue
+                        out_path.write_bytes(dl.content)
+                        if _probe_duration(out_path) >= 3.0:
+                            return out_path
+        except Exception:
+            pass
 
-    if len(clips) < target_count and pixabay_key:
-        for query in queries:
-            if len(clips) >= target_count:
-                break
-            try:
-                r = requests.get(
-                    "https://pixabay.com/api/videos/",
-                    params={"key": pixabay_key, "q": query, "per_page": 4},
-                    timeout=20,
-                )
-                if not r.ok:
-                    continue
+    if pixabay_key:
+        try:
+            r = requests.get(
+                "https://pixabay.com/api/videos/",
+                params={"key": pixabay_key, "q": query, "per_page": 4},
+                timeout=20,
+            )
+            if r.ok:
                 for hit in r.json().get("hits", []):
                     videos = hit.get("videos", {})
                     url = (videos.get("large") or videos.get("medium") or {}).get("url")
                     if not url:
                         continue
-                    dst = out_dir / f"pixabay_{len(clips)}.mp4"
                     dl = requests.get(url, timeout=60)
                     if dl.ok and len(dl.content) > 200_000:
-                        dst.write_bytes(dl.content)
-                        if _probe_duration(dst) >= 3.0:
-                            clips.append(dst)
-                            break
-            except Exception:
-                continue
+                        out_path.write_bytes(dl.content)
+                        if _probe_duration(out_path) >= 3.0:
+                            return out_path
+        except Exception:
+            pass
 
     themes = [
-        ("#0a192f", "#172a45", "01"),
-        ("#0f291e", "#1d4d38", "02"),
-        ("#2a1116", "#591c26", "03"),
-        ("#1b1636", "#352a69", "04"),
-        ("#241b0b", "#4d3814", "05"),
+        ("#0a192f", "#1d4ed8", "01"),
+        ("#0f291e", "#16a34a", "02"),
+        ("#2a1116", "#dc2626", "03"),
+        ("#1b1636", "#7c3aed", "04"),
+        ("#241b0b", "#f59e0b", "05"),
     ]
-    while len(clips) < target_count:
-        i = len(clips)
-        c1, c2, tag = themes[i % len(themes)]
-        img_path = out_dir / f"card_{i}.png"
-        img = Image.new("RGB", (1080, 1920), c1)
-        draw = ImageDraw.Draw(img)
-        draw.rectangle([0, 0, 1080, 1920], fill=c1)
-        draw.ellipse([140, 560, 940, 1360], outline=c2, width=18)
-        draw.rectangle([90, 920, 990, 1010], fill="#f59e0b")
-        font = ImageFont.load_default()
-        draw.text((490, 955), f"UPDATE {tag}", fill="#0b1120", font=font)
-        img.save(img_path)
+    c1, c2, tag = themes[idx % len(themes)]
+    img_path = out_path.parent / f"card_{idx}.png"
+    img = Image.new("RGB", (1080, 1920), c1)
+    draw = ImageDraw.Draw(img)
+    draw.ellipse([140, 560, 940, 1360], outline=c2, width=18)
+    draw.rectangle([90, 920, 990, 1010], fill="#f59e0b")
+    font = ImageFont.load_default()
+    draw.text((490, 955), f"UPDATE {tag}", fill="#0b1120", font=font)
+    img.save(img_path)
 
-        dst = out_dir / f"motion_{i}.mp4"
-        subprocess.run(
-            [
-                "ffmpeg", "-y", "-loop", "1", "-i", str(img_path),
-                "-t", "24",
-                "-vf", "scale=1080:1920,zoompan=z='min(zoom+0.0012,1.18)':d=1:s=1080x1920:fps=30,format=yuv420p",
-                "-c:v", "libx264", "-preset", "fast", "-crf", "20",
-                str(dst),
-            ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        clips.append(dst)
-
-    return clips[:target_count]
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loop", "1", "-i", str(img_path),
+            "-t", "25",
+            "-vf", "scale=1080:1920,zoompan=z='min(zoom+0.001,1.15)':d=1:s=1080x1920:fps=30,format=yuv420p",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+            str(out_path),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return out_path
 
 
 async def _synth_urdu_tts(text: str, out_mp3: Path, voice: str = "ur-PK-AsadNeural") -> None:
@@ -409,137 +466,102 @@ def generate_urdu_voiceover(text: str, out_mp3: Path) -> bool:
     for voice in ("ur-PK-AsadNeural", "ur-PK-UzmaNeural"):
         try:
             asyncio.run(_synth_urdu_tts(text, out_mp3, voice=voice))
-            if out_mp3.exists() and out_mp3.stat().st_size > 10_000:
+            if out_mp3.exists() and out_mp3.stat().st_size > 4_000:
                 return True
         except Exception as exc:
             print(f"edge-tts warning ({voice}): {exc}")
     return False
 
 
-def pad_voice_to_min_duration(voice_mp3: Path, out_mp3: Path, min_sec: float) -> Path:
-    dur = _probe_duration(voice_mp3)
-    if dur >= min_sec:
-        return voice_mp3
-    pad_sec = max(1.0, min_sec - dur)
-    subprocess.run(
-        [
-            "ffmpeg", "-y", "-i", str(voice_mp3),
-            "-af", f"apad=pad_dur={pad_sec:.2f},atrim=0:{min_sec:.2f}",
-            "-c:a", "aac", "-b:a", "192k", str(out_mp3),
-        ],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    return out_mp3
-
-
-def render_hook_overlay_png(hook_text: str, out_png: Path) -> None:
-    img = Image.new("RGBA", (1024, 150), (10, 15, 28, 215))
+def render_segment_banner_png(label_urdu: str, out_png: Path) -> None:
+    img = Image.new("RGBA", (1024, 150), (10, 15, 28, 225))
     draw = ImageDraw.Draw(img)
     draw.rectangle([0, 0, 1024, 12], fill="#f59e0b")
-
-    font = ImageFont.load_default()
-    for fp in (
-        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
-    ):
-        if Path(fp).exists():
-            font = ImageFont.truetype(fp, 44)
-            break
-
-    display_text = _shape_urdu(hook_text)
-    bbox = draw.textbbox((0, 0), display_text, font=font)
-    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-    x = max(20, (1024 - tw) // 2)
-    y = max(24, (150 - th) // 2)
-    draw.text((x, y), display_text, fill="#fde047", font=font)
+    font = _load_urdu_font(44)
+    _draw_urdu_centered(draw, label_urdu, 1024, 150, font, "#fde047")
     img.save(out_png)
 
 
-def build_vertical_news_reel(
-    clip_paths: list[Path],
-    out_path: Path,
-    voice_mp3: Path | None,
-    hook_text: str,
-) -> None:
+def build_synced_vertical_reel(segments: list[dict], out_path: Path, logo_path: Path | None) -> None:
     work_dir = out_path.parent
-    voice_dur = _probe_duration(voice_mp3) if (voice_mp3 and voice_mp3.exists()) else TARGET_DURATION_SEC
-    total_dur = min(MAX_DURATION_SEC, max(MIN_DURATION_SEC, voice_dur))
+    rendered_segments: list[Path] = []
 
-    audio_input = voice_mp3
-    if voice_mp3 and voice_mp3.exists() and voice_dur < MIN_DURATION_SEC:
-        padded = work_dir / "voice_padded.m4a"
-        audio_input = pad_voice_to_min_duration(voice_mp3, padded, MIN_DURATION_SEC)
+    for idx, seg in enumerate(segments[:5]):
+        voice_mp3 = work_dir / f"voice_{idx}.mp3"
+        has_voice = generate_urdu_voiceover(seg["text_urdu"], voice_mp3)
+        seg_dur = _probe_duration(voice_mp3) if has_voice else 20.0
+        seg_dur = max(12.0, min(32.0, seg_dur))
 
-    clip_count = 5
-    selected = [clip_paths[i % len(clip_paths)] for i in range(clip_count)]
-    seg_dur = total_dur / clip_count
+        raw_clip = work_dir / f"raw_{idx}.mp4"
+        fetch_clip_for_query(seg["clip_query"], raw_clip, idx)
 
-    normalized: list[Path] = []
-    for idx, src in enumerate(selected):
-        seg = work_dir / f"seg_{idx}.mp4"
-        subprocess.run(
-            [
-                "ffmpeg", "-y", "-stream_loop", "-1", "-i", str(src),
+        banner_png = work_dir / f"banner_{idx}.png"
+        render_segment_banner_png(seg["label_urdu"], banner_png)
+
+        inputs = [
+            "-stream_loop", "-1", "-i", str(raw_clip),
+            "-i", str(banner_png),
+        ]
+        if logo_path is not None:
+            inputs.extend(["-i", str(logo_path)])
+            fc = (
+                "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30[v0];"
+                "[2:v]scale=140:-1,format=rgba,colorchannelmixer=aa=0.92[logo];"
+                "[v0][logo]overlay=28:28:format=auto[v1];"
+                "[v1][1:v]overlay=28:1670:format=auto[vout]"
+            )
+        else:
+            fc = (
+                "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30[v0];"
+                "[v0][1:v]overlay=28:1670:format=auto[vout]"
+            )
+
+        cmd = [
+            "ffmpeg", "-y", *inputs,
+            "-t", f"{seg_dur:.2f}",
+            "-filter_complex", fc,
+            "-map", "[vout]",
+        ]
+
+        if has_voice:
+            cmd.extend([
+                "-i", str(voice_mp3),
+                "-map", f"{3 if logo_path is not None else 2}:a:0",
+                "-af", f"apad=pad_dur={seg_dur:.2f},atrim=0:{seg_dur:.2f},loudnorm=I=-16:TP=-1.5:LRA=11",
+                "-c:a", "aac", "-b:a", "192k",
+            ])
+        else:
+            cmd.extend([
+                "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                "-map", f"{3 if logo_path is not None else 2}:a:0",
                 "-t", f"{seg_dur:.2f}",
-                "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p",
-                "-an", "-c:v", "libx264", "-preset", "fast", "-crf", "20",
-                str(seg),
-            ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        normalized.append(seg)
+                "-c:a", "aac", "-b:a", "192k",
+            ])
+
+        seg_out = work_dir / f"seg_{idx}.mp4"
+        cmd.extend([
+            "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+            "-pix_fmt", "yuv420p", str(seg_out),
+        ])
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        rendered_segments.append(seg_out)
 
     concat_list = work_dir / "concat.txt"
-    concat_list.write_text("\n".join(f"file '{p.as_posix()}'" for p in normalized) + "\n", encoding="utf-8")
+    concat_list.write_text(
+        "\n".join(f"file '{p.as_posix()}'" for p in rendered_segments) + "\n",
+        encoding="utf-8",
+    )
 
-    merged_video = work_dir / "merged.mp4"
     subprocess.run(
         [
             "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list),
-            "-c", "copy", "-movflags", "+faststart", str(merged_video),
+            "-t", f"{MAX_DURATION_SEC:.0f}",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+            "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart", str(out_path),
         ],
         check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
     )
-
-    hook_png = work_dir / "hook_banner.png"
-    render_hook_overlay_png(hook_text, hook_png)
-
-    inputs = ["-i", str(merged_video), "-i", str(hook_png)]
-    has_logo = LOGO_PATH.exists()
-    if has_logo:
-        inputs.extend(["-i", str(LOGO_PATH)])
-    if audio_input and audio_input.exists():
-        inputs.extend(["-i", str(audio_input)])
-
-    if has_logo:
-        fc = (
-            "[1:v]format=rgba[hook];"
-            "[2:v]scale=140:-1,format=rgba,colorchannelmixer=aa=0.92[logo];"
-            "[0:v][logo]overlay=28:28:format=auto[v1];"
-            "[v1][hook]overlay=28:1670:format=auto[vout]"
-        )
-        audio_idx = 3
-    else:
-        fc = (
-            "[1:v]format=rgba[hook];"
-            "[0:v][hook]overlay=28:1670:format=auto[vout]"
-        )
-        audio_idx = 2
-
-    cmd = ["ffmpeg", "-y", *inputs, "-filter_complex", fc, "-map", "[vout]"]
-    if audio_input and audio_input.exists():
-        cmd.extend(["-map", f"{audio_idx}:a:0", "-c:a", "aac", "-b:a", "192k", "-shortest"])
-    cmd.extend([
-        "-c:v", "libx264", "-preset", "fast", "-crf", "20",
-        "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path),
-    ])
-    subprocess.run(cmd, check=True)
 
 
 def _raise_with_body(resp: requests.Response, phase: str) -> None:
@@ -636,28 +658,22 @@ def main() -> None:
     posted_hashes = set(history.get("posted_hashes", []) if isinstance(history.get("posted_hashes"), list) else [])
 
     news_items = fetch_latest_pakistan_news(limit=10)
-    package = build_news_reel_package(news_items)
+    package = build_segmented_reel_package(news_items)
+    segments = package["segments"]
 
-    digest = hashlib.sha256(package["narration_urdu"].encode("utf-8")).hexdigest()[:16]
+    full_script = " ".join(s["text_urdu"] for s in segments)
+    digest = hashlib.sha256(full_script.encode("utf-8")).hexdigest()[:16]
     if digest in posted_hashes and not force_run:
         print("Duplicate news reel package detected. Skipping.")
         return
 
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp_dir = Path(tmp)
-        voice_mp3 = tmp_dir / "urdu_voice.mp3"
-        has_voice = generate_urdu_voiceover(package["narration_urdu"], voice_mp3)
+    logo_path = resolve_logo_path()
 
-        clips = fetch_stock_clips_for_news(package["clip_queries"], tmp_dir, target_count=5)
-        out_reel = tmp_dir / "daily_pakistan_reel.mp4"
-        build_vertical_news_reel(
-            clips,
-            out_reel,
-            voice_mp3 if has_voice else None,
-            package["hook_urdu"],
-        )
+    with tempfile.TemporaryDirectory() as tmp:
+        out_reel = Path(tmp) / "daily_pakistan_reel.mp4"
+        build_synced_vertical_reel(segments, out_reel, logo_path)
         final_dur = _probe_duration(out_reel)
-        print(f"Generated reel duration: {final_dur:.1f}s")
+        print(f"Generated synced reel duration: {final_dur:.1f}s")
 
         video_id = upload_and_publish_reel(page_id, page_token, out_reel, package["caption"])
         print(f"Published Reel ID: {video_id}")
