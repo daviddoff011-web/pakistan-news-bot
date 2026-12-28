@@ -15,7 +15,7 @@ WORK = Path("/tmp/asmr_work")
 WORK.mkdir(exist_ok=True)
 STATE_FILE = Path("asmr_state.json")
 
-PEXELS_API_KEY = os.environ["PEXELS_API_KEY"]
+PIXABAY_API_KEY = os.environ["PIXABAY_API_KEY"]
 FREESOUND_API_KEY = os.environ["FREESOUND_API_KEY"]
 FB_PAGE_ID = os.environ["FB_PAGE_ID"]
 FB_PAGE_ACCESS_TOKEN = os.environ["FB_PAGE_ACCESS_TOKEN"]
@@ -51,36 +51,44 @@ def save_state(state):
     STATE_FILE.write_text(json.dumps(state, indent=2))
 
 
-def fetch_pexels_video(used_ids):
-    header = {"Authorization": PEXELS_API_KEY}
+def fetch_pixabay_video(used_ids):
     for q in random.sample(VIDEO_QUERIES, min(6, len(VIDEO_QUERIES))):
         try:
             r = requests.get(
-                "https://api.pexels.com/videos/search",
-                headers=header,
-                params={"query": q, "per_page": 15, "orientation": "landscape"},
+                "https://pixabay.com/api/videos/",
+                params={
+                    "key": PIXABAY_API_KEY,
+                    "q": q,
+                    "per_page": 30,
+                    "video_type": "film",
+                    "orientation": "horizontal",
+                },
                 timeout=30,
             )
             r.raise_for_status()
-            videos = r.json().get("videos", [])
-            candidates = [v for v in videos if v["id"] not in used_ids] or videos
+            hits = r.json().get("hits", [])
+            candidates = [v for v in hits if v["id"] not in used_ids] or hits
             if not candidates:
                 continue
             v = random.choice(candidates)
-            mp4s = [f for f in v["video_files"] if f.get("file_type") == "video/mp4"]
-            mp4s.sort(key=lambda f: f.get("width", 0), reverse=True)
-            chosen = mp4s[0] if mp4s else v["video_files"][0]
+            vid = v["videos"]
+            chosen = (
+                vid.get("large") or vid.get("medium") or vid.get("small")
+                or vid.get("tiny")
+            )
+            if not chosen or not chosen.get("url"):
+                continue
             out = WORK / f"video_{v['id']}.mp4"
-            with requests.get(chosen["link"], stream=True, timeout=180) as resp:
+            with requests.get(chosen["url"], stream=True, timeout=180) as resp:
                 resp.raise_for_status()
                 with open(out, "wb") as f:
                     for chunk in resp.iter_content(chunk_size=65536):
                         f.write(chunk)
-            print(f"[video] Pexels id={v['id']} query='{q}' -> {out.name}")
+            print(f"[video] Pixabay id={v['id']} query='{q}' -> {out.name}")
             return v["id"], out, q
         except Exception as e:
             print(f"[video] query '{q}' failed: {e}")
-    raise RuntimeError("Could not fetch any video from Pexels")
+    raise RuntimeError("Could not fetch any video from Pixabay")
 
 
 def fetch_freesound_audio(used_ids):
@@ -172,7 +180,7 @@ def main():
     used_videos = set(state["used_videos"])
     used_audio = set(state["used_audio"])
 
-    vid_id, video_path, v_query = fetch_pexels_video(used_videos)
+    vid_id, video_path, v_query = fetch_pixabay_video(used_videos)
     aud_id, audio_path, a_query, aud_name, aud_license, aud_user = fetch_freesound_audio(used_audio)
 
     duration = random.randint(90, 180)
@@ -187,8 +195,7 @@ def main():
         f"Visuals: {v_query} | Ambience: {a_query}.\n"
         f"Duration: {duration // 60}m {duration % 60}s.\n\n"
         f"Close your eyes and unwind.\n\n"
-        f"#ASMR #Relax #Sleep #Calm #Meditation #Ambience #NatureSounds #DailyASMR\n\n"
-        f"Audio: '{aud_name}' by {aud_user} ({aud_license}) via Freesound.org"
+        f"#ASMR #Relax #Sleep #Calm #Meditation #Ambience #NatureSounds #DailyASMR"
     )
 
     result = upload_to_facebook(out_path, title, description)
