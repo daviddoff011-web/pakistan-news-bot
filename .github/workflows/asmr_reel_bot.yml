@@ -32,8 +32,8 @@ jobs:
         env:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           FREESOUND_API_KEY: ${{ secrets.FREESOUND_API_KEY }}
-          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
-          FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+          FB_PAGE_ID: ${{ secrets.ASMR_FB_PAGE_ID }}
+          FB_PAGE_ACCESS_TOKEN: ${{ secrets.ASMR_FB_PAGE_ACCESS_TOKEN }}
         run: python asmr_main.py
 
       - name: Save used-asset state
