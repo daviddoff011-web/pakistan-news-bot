@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Daily ASMR Video Pipeline for Facebook Page
+Daily Oddly Satisfying ASMR Video Pipeline for Facebook Page
 """
 import os
 import random
@@ -21,18 +21,23 @@ FB_PAGE_ID = os.environ["FB_PAGE_ID"]
 FB_PAGE_ACCESS_TOKEN = os.environ["FB_PAGE_ACCESS_TOKEN"]
 DRY_RUN = os.environ.get("DRY_RUN", "0") == "1"
 
+# Oddly satisfying queries for Pixabay videos
 VIDEO_QUERIES = [
-    "rain window", "forest mist", "ocean waves", "waterfall", "night sky stars",
-    "fireplace", "snow falling", "clouds timelapse", "mountain lake", "autumn leaves",
-    "stream water", "fog forest", "starry night", "misty morning", "calm sea",
-    "bamboo forest", "sunset sky", "rainforest", "candle", "cozy room",
+    "sand loop", "paint mixing", "kinetic sand", "pottery wheel", "soap cutting",
+    "domino falling", "hydraulic press", "3d animation loop", "slime texture",
+    "factory machine", "water drop slow motion", "calligraphy writing", "laser cutting",
+    "ice melting timelapse", "lathe wood turning", "ink in water", "glass blowing",
+    "satisfying loop", "abstract 3d motion", "color mix", "honey pouring",
+    "foam texture", "chocolate pouring", "marble run", "pendulum wave",
 ]
 
+# Oddly satisfying audio queries for Freesound
 AUDIO_QUERIES = [
-    "rain", "forest ambience", "ocean waves", "fireplace crackling", "white noise",
-    "wind", "stream water", "distant thunder", "birds singing", "night ambience",
-    "rain on roof", "gentle wind", "creek", "waterfall", "meditation bell",
-    "rain forest", "soft rain", "crackling fire",
+    "crunching", "popping bubbles", "wood carving", "sand scraping", "squish",
+    "typing mechanical keyboard", "page turning", "marbles rolling", "ice cracking",
+    "soap slicing", "tapping wood", "paper tearing", "clay molding", "whispering soft",
+    "brushing sound", "fluid motion sound", "zipper", "bubble wrap", "clicking sound",
+    "foam squish", "satisfying click", "asmr tapping",
 ]
 
 
@@ -52,7 +57,7 @@ def save_state(state):
 
 
 def fetch_pixabay_video(used_ids):
-    for q in random.sample(VIDEO_QUERIES, min(6, len(VIDEO_QUERIES))):
+    for q in random.sample(VIDEO_QUERIES, min(8, len(VIDEO_QUERIES))):
         try:
             r = requests.get(
                 "https://pixabay.com/api/videos/",
@@ -92,15 +97,15 @@ def fetch_pixabay_video(used_ids):
 
 
 def fetch_freesound_audio(used_ids):
-    for q in random.sample(AUDIO_QUERIES, min(6, len(AUDIO_QUERIES))):
+    for q in random.sample(AUDIO_QUERIES, min(8, len(AUDIO_QUERIES))):
         try:
             r = requests.get(
                 "https://freesound.org/apiv2/search/text/",
                 params={
                     "query": q,
-                    "filter": "duration:[10 TO 300]",
+                    "filter": "duration:[5 TO 300]",
                     "fields": "id,name,previews,license,username",
-                    "page_size": 15,
+                    "page_size": 20,
                     "token": FREESOUND_API_KEY,
                 },
                 timeout=30,
@@ -131,7 +136,7 @@ def build_video(video_path, audio_path, out_path, duration):
     fade_out = max(0, duration - 2)
     vf = (
         "scale=1280:720:force_original_aspect_ratio=decrease,"
-        "pad=1280:720:(ow-iw)/2:(oh-ih)/2,"
+        "pad=1280:720:(ow-ih)/2:(oh-ih)/2,"
         f"fade=t=in:st=0:d=2,fade=t=out:st={fade_out}:d=2"
     )
     af = f"afade=t=in:st=0:d=2,afade=t=out:st={fade_out}:d=2"
@@ -189,13 +194,14 @@ def main():
 
     build_video(video_path, audio_path, out_path, duration)
 
-    title = f"Daily ASMR Update - {today.strftime('%d %b %Y')}"
+    title = f"Oddly Satisfying ASMR - {today.strftime('%d %b %Y')}"
     description = (
-        f"Relaxing ASMR for sleep, focus & calm.\n"
-        f"Visuals: {v_query} | Ambience: {a_query}.\n"
-        f"Duration: {duration // 60}m {duration % 60}s.\n\n"
-        f"Close your eyes and unwind.\n\n"
-        f"#ASMR #Relax #Sleep #Calm #Meditation #Ambience #NatureSounds #DailyASMR"
+        f"Oddly Satisfying visuals + ASMR sounds for ultimate relaxation ✨\n"
+        f"Visual: {v_query} | Sound: {a_query}\n"
+        f"Duration: {duration // 60}m {duration % 60}s\n\n"
+        f"Watch & unwind.\n\n"
+        f"#OddlySatisfying #ASMR #Satisfying #Relaxing #TriggerSounds #SatisfyingVideo #DailyASMR #Calm\n\n"
+        f"Audio: '{aud_name}' by {aud_user} ({aud_license}) via Freesound.org"
     )
 
     result = upload_to_facebook(out_path, title, description)
