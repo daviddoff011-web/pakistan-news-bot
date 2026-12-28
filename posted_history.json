@@ -67,19 +67,8 @@
     "2cff36232e327766",
     "d7f4254e74c023fb",
     "3dab37e3d4d3e285",
-    "3ec611fd76bfc3c4"
+    "3ec611fd76bfc3c4",
+    "306d773227aea37d"
   ],
-  "last_posted_ts": 1798440902.5582,
-  "hashes": [
-    "75f601f2b3b38e5390210b1bfba2dc946fd3144758a307fc3eaa37738038b58c"
-  ],
-  "posts": [
-    {
-      "video_id": "1063575300162080",
-      "mode": "rain_drift",
-      "hash": "75f601f2b3b38e5390210b1bfba2dc946fd3144758a307fc3eaa37738038b58c",
-      "source": "generated",
-      "posted_at": "2026-12-28T07:46:15.485367+00:00"
-    }
-  ]
+  "last_posted_ts": 1798446075.0473495
 }
