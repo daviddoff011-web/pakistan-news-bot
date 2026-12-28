@@ -42,6 +42,7 @@ jobs:
           R2_SECRET_KEY: ${{ secrets.R2_SECRET_KEY }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           R2_BUCKET: ${{ secrets.NEWS_R2_BUCKET || 'your-news-reels-bucket' }}
+          FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' }}
         run: python reel_bot.py
 
       - name: Save posted Reels history
