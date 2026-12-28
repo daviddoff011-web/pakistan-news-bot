@@ -2,9 +2,8 @@ name: Daily ASMR Upload
 
 on:
   schedule:
-    # 06:00 UTC daily = 11:00 AM Pakistan time
     - cron: '0 6 * * *'
-  workflow_dispatch: {}   # manual trigger from GitHub UI
+  workflow_dispatch: {}
 
 permissions:
   contents: write
