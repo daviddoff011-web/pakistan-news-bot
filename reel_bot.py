@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -164,6 +165,7 @@ def resolve_logo_path() -> Path | None:
         LOGO_PATH,
         Path("dpu_logo.png"),
         Path("DPU Daily Pakistan Update Logo.png"),
+        Path("DPU Daily Pakistan Update Logo_2.png"),
         Path("assets/logo.png"),
     ]
     for p in candidates:
@@ -171,6 +173,67 @@ def resolve_logo_path() -> Path | None:
             return p
     print("WARNING: Logo file not found! Upload it to assets/dpu_logo.png")
     return None
+
+
+def _is_checker_neutral(r: int, g: int, b: int) -> bool:
+    # Matches baked light/dark grey checkerboard squares while preserving vivid brand colors
+    max_c = max(r, g, b)
+    min_c = min(r, g, b)
+    is_grey = (max_c - min_c) <= 18
+    return is_grey and 95 <= max_c <= 245
+
+
+def prepare_clean_logo(raw_logo: Path, out_png: Path) -> Path:
+    """Removes baked checkerboard backgrounds from the outer flood-filled region."""
+    try:
+        img = Image.open(raw_logo).convert("RGBA")
+        w, h = img.size
+        px = img.load()
+
+        # Check corners to see if baked checkerboard is present
+        corners = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
+        checker_corners = sum(
+            1 for x, y in corners if px[x, y][3] > 200 and _is_checker_neutral(*px[x, y][:3])
+        )
+        if checker_corners < 2:
+            img.save(out_png)
+            return out_png
+
+        visited = bytearray(w * h)
+        q: deque[tuple[int, int]] = deque()
+        for x in range(w):
+            q.append((x, 0))
+            q.append((x, h - 1))
+        for y in range(h):
+            q.append((0, y))
+            q.append((w - 1, y))
+
+        while q:
+            x, y = q.popleft()
+            if x < 0 or y < 0 or x >= w or y >= h:
+                continue
+            idx = y * w + x
+            if visited[idx]:
+                continue
+            visited[idx] = 1
+
+            r, g, b, a = px[x, y]
+            if a == 0 or _is_checker_neutral(r, g, b):
+                px[x, y] = (0, 0, 0, 0)
+                q.append((x + 1, y))
+                q.append((x - 1, y))
+                q.append((x, y + 1))
+                q.append((x, y - 1))
+
+        # Trim empty outer margins
+        bbox = img.getbbox()
+        if bbox:
+            img = img.crop(bbox)
+        img.save(out_png)
+        return out_png
+    except Exception as exc:
+        print(f"WARNING: Logo cleanup fallback ({exc})")
+        return raw_logo
 
 
 def fetch_article_excerpt(url: str) -> str:
@@ -449,8 +512,6 @@ def fetch_clip_for_query(query: str, out_path: Path, idx: int) -> Path:
             str(out_path),
         ],
         check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
     )
     return out_path
 
@@ -482,8 +543,48 @@ def render_segment_banner_png(label_urdu: str, out_png: Path) -> None:
     img.save(out_png)
 
 
+def _prepare_segment_audio(
+    voice_mp3: Path,
+    has_voice: bool,
+    seg_dur: float,
+    work_dir: Path,
+    idx: int,
+) -> Path:
+    out_audio = work_dir / f"seg_audio_{idx}.m4a"
+    if has_voice and voice_mp3.exists() and _probe_duration(voice_mp3) > 0.5:
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-i", str(voice_mp3),
+                    "-af", f"aformat=sample_rates=48000:channel_layouts=stereo,apad=pad_dur={seg_dur:.2f},atrim=0:{seg_dur:.2f}",
+                    "-c:a", "aac", "-b:a", "192k",
+                    str(out_audio),
+                ],
+                check=True,
+            )
+            return out_audio
+        except subprocess.CalledProcessError as exc:
+            print(f"WARNING: voice normalize failed on seg {idx}: {exc}")
+
+    subprocess.run(
+        [
+            "ffmpeg", "-y",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+            "-t", f"{seg_dur:.2f}",
+            "-c:a", "aac", "-b:a", "192k",
+            str(out_audio),
+        ],
+        check=True,
+    )
+    return out_audio
+
+
 def build_synced_vertical_reel(segments: list[dict], out_path: Path, logo_path: Path | None) -> None:
     work_dir = out_path.parent
+    clean_logo: Path | None = None
+    if logo_path is not None:
+        clean_logo = prepare_clean_logo(logo_path, work_dir / "clean_logo.png")
+
     rendered_segments: list[Path] = []
 
     for idx, seg in enumerate(segments[:5]):
@@ -494,56 +595,50 @@ def build_synced_vertical_reel(segments: list[dict], out_path: Path, logo_path: 
 
         raw_clip = work_dir / f"raw_{idx}.mp4"
         fetch_clip_for_query(seg["clip_query"], raw_clip, idx)
+        if _probe_duration(raw_clip) <= 0.5:
+            raw_clip.unlink(missing_ok=True)
+            fetch_clip_for_query("fallback", raw_clip, idx)
 
         banner_png = work_dir / f"banner_{idx}.png"
         render_segment_banner_png(seg["label_urdu"], banner_png)
+
+        seg_audio = _prepare_segment_audio(voice_mp3, has_voice, seg_dur, work_dir, idx)
 
         inputs = [
             "-stream_loop", "-1", "-i", str(raw_clip),
             "-i", str(banner_png),
         ]
-        if logo_path is not None:
-            inputs.extend(["-i", str(logo_path)])
+        if clean_logo is not None:
+            inputs.extend(["-i", str(clean_logo)])
             fc = (
-                "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30[v0];"
-                "[2:v]scale=140:-1,format=rgba,colorchannelmixer=aa=0.92[logo];"
+                "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=rgba[v0];"
+                "[2:v]scale=150:-1,format=rgba,colorchannelmixer=aa=0.95[logo];"
                 "[v0][logo]overlay=28:28:format=auto[v1];"
-                "[v1][1:v]overlay=28:1670:format=auto[vout]"
+                "[v1][1:v]overlay=28:1670:format=auto,format=yuv420p[vout]"
             )
+            audio_input_idx = 3
         else:
             fc = (
-                "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30[v0];"
-                "[v0][1:v]overlay=28:1670:format=auto[vout]"
+                "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=rgba[v0];"
+                "[v0][1:v]overlay=28:1670:format=auto,format=yuv420p[vout]"
             )
+            audio_input_idx = 2
+
+        inputs.extend(["-i", str(seg_audio)])
+        seg_out = work_dir / f"seg_{idx}.mp4"
 
         cmd = [
             "ffmpeg", "-y", *inputs,
             "-t", f"{seg_dur:.2f}",
             "-filter_complex", fc,
             "-map", "[vout]",
-        ]
-
-        if has_voice:
-            cmd.extend([
-                "-i", str(voice_mp3),
-                "-map", f"{3 if logo_path is not None else 2}:a:0",
-                "-af", f"apad=pad_dur={seg_dur:.2f},atrim=0:{seg_dur:.2f},loudnorm=I=-16:TP=-1.5:LRA=11",
-                "-c:a", "aac", "-b:a", "192k",
-            ])
-        else:
-            cmd.extend([
-                "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-                "-map", f"{3 if logo_path is not None else 2}:a:0",
-                "-t", f"{seg_dur:.2f}",
-                "-c:a", "aac", "-b:a", "192k",
-            ])
-
-        seg_out = work_dir / f"seg_{idx}.mp4"
-        cmd.extend([
+            "-map", f"{audio_input_idx}:a:0",
             "-c:v", "libx264", "-preset", "fast", "-crf", "20",
-            "-pix_fmt", "yuv420p", str(seg_out),
-        ])
-        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            "-c:a", "aac", "-b:a", "192k",
+            "-shortest",
+            str(seg_out),
+        ]
+        subprocess.run(cmd, check=True)
         rendered_segments.append(seg_out)
 
     concat_list = work_dir / "concat.txt"
