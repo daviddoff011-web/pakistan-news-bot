@@ -3,20 +3,31 @@ import hashlib
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import boto3
 import requests
 
 GRAPH_VERSION = os.getenv("FB_GRAPH_VERSION", "v27.0").strip()
 HISTORY_FILE = Path(os.getenv("REEL_HISTORY_FILE", "posted_reels_history.json"))
 SCHEDULE_FILE = Path(os.getenv("REEL_SCHEDULE_FILE", "reel_schedule_state.json"))
+LOGO_PATH = Path(os.getenv("DPU_LOGO_PATH", "assets/dpu_logo.png"))
+
 PKT = timezone(timedelta(hours=5))
-DEFAULT_DAYTIME_HOURS = [10, 14, 18]  # 10:00, 14:00, 18:00 PKT
+DAILY_TARGET_REELS = int(os.getenv("DAILY_TARGET_REELS", "5"))
+DEFAULT_REEL_HOURS_PKT = [9, 12, 15, 18, 21]
+
+NEWS_FEEDS = [
+    ("Geo News", "https://www.geo.tv/rss/1/1"),
+    ("ARY News", "https://arynews.tv/feed/"),
+    ("Dawn News", "https://www.dawn.com/feeds/home"),
+    ("Samaa News", "https://www.samaa.tv/feeds/news/"),
+]
 
 
 def require_env(name: str) -> str:
@@ -51,136 +62,41 @@ def save_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-def r2_client():
-    endpoint = require_env("R2_ENDPOINT")
-    access_key = require_env("R2_ACCESS_KEY")
-    secret_key = (
-        os.getenv("R2_SECRET_KEY", "").strip()
-        or os.getenv("CF_API_TOKEN", "").strip()
-    )
-    if not secret_key:
-        raise RuntimeError("Missing R2_SECRET_KEY (or CF_API_TOKEN fallback)")
-    return boto3.client(
-        "s3",
-        endpoint_url=endpoint,
-        aws_access_key_id=access_key,
-        aws_secret_access_key=secret_key,
-        region_name="auto",
-    )
+def _clean_text(raw: str) -> str:
+    text = re.sub(r"<[^>]+>", " ", raw or "")
+    return re.sub(r"\s+", " ", text).strip()
 
 
-def fetch_best_daytime_hours(page_id: str, token: str) -> list[int]:
-    try:
-        r = requests.get(
-            f"https://graph.facebook.com/{GRAPH_VERSION}/{page_id}/videos",
-            params={
-                "fields": "id,created_time,views",
-                "limit": 30,
-                "access_token": token,
-            },
-            timeout=30,
-        )
-        if not r.ok:
-            return DEFAULT_DAYTIME_HOURS
-
-        by_hour: dict[int, list[int]] = {}
-        for v in r.json().get("data", []):
-            ct = v.get("created_time", "")
-            views = int(v.get("views", 0) or 0)
-            if not ct:
+def fetch_latest_pakistan_news(limit: int = 8) -> list[dict]:
+    items: list[dict] = []
+    for source, url in NEWS_FEEDS:
+        try:
+            r = requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
+            if not r.ok:
                 continue
-            dt_utc = datetime.fromisoformat(ct.replace("Z", "+00:00"))
-            hour_pkt = dt_utc.astimezone(PKT).hour
-            if 8 <= hour_pkt <= 21:
-                by_hour.setdefault(hour_pkt, []).append(views)
+            root = ET.fromstring(r.content)
+            for item in root.findall(".//item")[:5]:
+                title = _clean_text(item.findtext("title", ""))
+                desc = _clean_text(item.findtext("description", ""))
+                if title:
+                    items.append({"source": source, "title": title, "summary": desc[:240]})
+        except Exception:
+            continue
 
-        if len(by_hour) < 3:
-            return DEFAULT_DAYTIME_HOURS
+    random.shuffle(items)
+    if items:
+        return items[:limit]
 
-        ranked = sorted(
-            by_hour.items(),
-            key=lambda kv: sum(kv[1]) / max(len(kv[1]), 1),
-            reverse=True,
-        )
-        top_hours = sorted([h for h, _ in ranked[:3]])
-        return top_hours if len(top_hours) == 3 else DEFAULT_DAYTIME_HOURS
-    except Exception:
-        return DEFAULT_DAYTIME_HOURS
-
-
-def should_post_now(page_id: str, token: str, force: bool) -> tuple[bool, int, dict]:
-    now_pkt = datetime.now(PKT)
-    today = now_pkt.strftime("%Y-%m-%d")
-    state = load_json(SCHEDULE_FILE, {})
-
-    if state.get("date") != today:
-        best_hours = fetch_best_daytime_hours(page_id, token)
-        state = {
-            "date": today,
-            "best_hours_pkt": best_hours,
-            "posted_hours": [],
+    return [
+        {
+            "source": "Daily Pakistan Update",
+            "title": "Pakistan Latest Headlines and National Updates",
+            "summary": "Economy, sports, technology, and breaking developments across Pakistan.",
         }
-        save_json(SCHEDULE_FILE, state)
-
-    if not isinstance(state.get("posted_hours"), list):
-        state["posted_hours"] = []
-    if not isinstance(state.get("best_hours_pkt"), list):
-        state["best_hours_pkt"] = DEFAULT_DAYTIME_HOURS
-
-    if force:
-        return True, now_pkt.hour, state
-
-    posted_hours = set(state.get("posted_hours", []))
-    target_hours = state.get("best_hours_pkt", DEFAULT_DAYTIME_HOURS)
-
-    for h in target_hours:
-        if h not in posted_hours and now_pkt.hour == h:
-            return True, h, state
-
-    return False, now_pkt.hour, state
-
-
-def list_candidate_clips(s3, bucket: str, posted_keys: set[str]) -> list[str]:
-    resp = s3.list_objects_v2(Bucket=bucket)
-    contents = resp.get("Contents", [])
-    keys = [
-        obj["Key"]
-        for obj in contents
-        if obj["Key"].lower().endswith((".mp4", ".mov", ".mkv"))
-        and obj["Key"] not in posted_keys
     ]
-    keys.sort()
-    return keys
 
 
-def combo_hash(keys: list[str]) -> str:
-    raw = "|".join(sorted(keys)).encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()
-
-
-async def _synth_urdu_tts(text: str, out_mp3: Path, voice: str = "ur-PK-AsadNeural") -> None:
-    import edge_tts
-
-    communicate = edge_tts.Communicate(text=text, voice=voice)
-    await communicate.save(str(out_mp3))
-
-
-def generate_urdu_voiceover(headline_text: str, out_mp3: Path) -> bool:
-    try:
-        asyncio.run(_synth_urdu_tts(headline_text, out_mp3))
-        return out_mp3.exists() and out_mp3.stat().st_size > 0
-    except Exception as exc:
-        print(f"edge-tts warning: {exc}")
-        return False
-
-
-def generate_news_reel_caption(sources: list[str]) -> str:
-    topic_hint = ", ".join(Path(s).stem.replace("_", " ") for s in sources)
-    prompt = (
-        "Write a concise Facebook Reel caption for Daily Pakistan Update "
-        f"about Pakistan news ({topic_hint}). Include 1 short line + 5 relevant hashtags."
-    )
-
+def _llm_generate_json(prompt: str) -> dict | None:
     groq_key = os.getenv("GROQ_API_KEY", "").strip()
     if groq_key:
         try:
@@ -195,9 +111,10 @@ def generate_news_reel_caption(sources: list[str]) -> str:
                 timeout=30,
             )
             if r.ok:
-                text = r.json()["choices"][0]["message"]["content"].strip()
-                if text:
-                    return text
+                content = r.json()["choices"][0]["message"]["content"].strip()
+                match = re.search(r"\{.*\}", content, re.S)
+                if match:
+                    return json.loads(match.group(0))
         except Exception:
             pass
 
@@ -216,56 +133,263 @@ def generate_news_reel_caption(sources: list[str]) -> str:
                     .get("content", {})
                     .get("parts", [])
                 )
-                text = "".join(p.get("text", "") for p in parts).strip()
-                if text:
-                    return text
+                content = "".join(p.get("text", "") for p in parts).strip()
+                match = re.search(r"\{.*\}", content, re.S)
+                if match:
+                    return json.loads(match.group(0))
         except Exception:
             pass
 
-    return (
-        "تازہ ترین خبروں اور لمحہ بہ لمحہ اپڈیٹس کے لیے ڈیلی پاکستان کے ساتھ جڑے رہیے۔ "
-        "#DailyPakistanUpdate #PakistanNews #BreakingNews #UrduNews #Reels"
+    return None
+
+
+def build_news_reel_package(news_items: list[dict]) -> dict:
+    primary = news_items[0]
+    headlines = " | ".join(f"{n['source']}: {n['title']}" for n in news_items[:5])
+
+    prompt = (
+        "You are a viral Urdu news reel producer for Daily Pakistan Update. "
+        f"Based on these news items: {headlines}\n"
+        "Return STRICT JSON with keys:\n"
+        '- "hook_urdu": short 1-sentence curiosity hook in Urdu (max 12 words)\n'
+        '- "narration_urdu": 4-5 short Urdu sentences (~45-65 seconds spoken) covering the news with a strong ending CTA\n'
+        '- "clip_queries": list of 5 concise English stock-video search queries related to the news\n'
+        '- "caption": Facebook Reel caption in Urdu + 1 short line + 5 hashtags'
     )
+    parsed = _llm_generate_json(prompt)
+
+    if parsed and isinstance(parsed.get("narration_urdu"), str):
+        queries = parsed.get("clip_queries")
+        if not isinstance(queries, list) or len(queries) < 4:
+            queries = [
+                "pakistan news broadcast studio",
+                "islamabad city skyline",
+                "stock market economy chart",
+                "cricket stadium crowd",
+                "press conference microphone",
+            ]
+        return {
+            "hook_urdu": str(parsed.get("hook_urdu") or "پاکستان کی یہ بڑی خبر آپ کو حیران کر دے گی!").strip(),
+            "narration_urdu": parsed["narration_urdu"].strip(),
+            "clip_queries": [str(q) for q in queries[:5]],
+            "caption": str(
+                parsed.get("caption")
+                or f"{primary['title']} #DailyPakistanUpdate #PakistanNews #BreakingNews #UrduNews #Reels"
+            ).strip(),
+        }
+
+    return {
+        "hook_urdu": "پاکستان کی یہ بڑی خبر آخر تک ضرور سنیں!",
+        "narration_urdu": (
+            f"ڈیلی پاکستان اپڈیٹ: {primary['title']}۔ "
+            "ملکی معیشت، سیاست اور عوامی معاملات پر تازہ صورتحال سامنے آ گئی ہے۔ "
+            "ماہرین کے مطابق آنے والے دنوں میں اس کے اثرات واضح ہوں گے۔ "
+            "مزید خبروں اور اپنی رائے کے لیے پیج کو فالو اور کمنٹ ضرور کریں۔"
+        ),
+        "clip_queries": [
+            "pakistan news studio",
+            "city traffic aerial",
+            "business office meeting",
+            "newspaper headlines",
+            "government building",
+        ],
+        "caption": (
+            f"{primary['title']} — مکمل تفصیل ریِل میں دیکھیں۔ "
+            "#DailyPakistanUpdate #PakistanNews #BreakingNews #UrduNews #Reels"
+        ),
+    }
 
 
-def build_vertical_news_reel(clip_paths: list[Path], out_path: Path, voice_mp3: Path | None) -> None:
-    segment_dur = 30
-    target_segments = 3
-    selected = [clip_paths[i % len(clip_paths)] for i in range(target_segments)]
+def fetch_stock_clips_for_news(queries: list[str], out_dir: Path, target_count: int = 5) -> list[Path]:
+    pexels_key = os.getenv("PEXELS_API_KEY", "").strip()
+    clips: list[Path] = []
 
+    if pexels_key:
+        for idx, query in enumerate(queries[:target_count]):
+            try:
+                r = requests.get(
+                    "https://api.pexels.com/videos/search",
+                    headers={"Authorization": pexels_key},
+                    params={"query": query, "per_page": 3, "orientation": "portrait"},
+                    timeout=20,
+                )
+                if not r.ok:
+                    continue
+                videos = r.json().get("videos", [])
+                if not videos:
+                    continue
+                video_files = videos[0].get("video_files", [])
+                hd_files = [
+                    vf for vf in video_files
+                    if (vf.get("height") or 0) >= 720 and vf.get("link")
+                ]
+                chosen = (hd_files or video_files)[0]
+                url = chosen.get("link")
+                if not url:
+                    continue
+                dst = out_dir / f"stock_{idx}.mp4"
+                dl = requests.get(url, timeout=60)
+                if dl.ok and len(dl.content) > 50_000:
+                    dst.write_bytes(dl.content)
+                    clips.append(dst)
+            except Exception:
+                continue
+
+    # Fallback: generate 5 HD dark news motion segments locally if Pexels is unavailable
+    palette = ["#0b1f3a", "#14281d", "#2b1215", "#1b1e3b", "#1f2421"]
+    while len(clips) < target_count:
+        idx = len(clips)
+        color = palette[idx % len(palette)]
+        dst = out_dir / f"fallback_{idx}.mp4"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=c={color}:s=1080x1920:r=30:d=10",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=48000:cl=stereo",
+                "-t",
+                "10",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                str(dst),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        clips.append(dst)
+
+    return clips[:target_count]
+
+
+def should_post_now(page_id: str, token: str, force: bool) -> tuple[bool, int, dict]:
+    now_pkt = datetime.now(PKT)
+    today = now_pkt.strftime("%Y-%m-%d")
+    state = load_json(SCHEDULE_FILE, {})
+
+    if state.get("date") != today:
+        state = {
+            "date": today,
+            "target_slots_pkt": DEFAULT_REEL_HOURS_PKT[:DAILY_TARGET_REELS],
+            "posted_hours": [],
+            "posted_count": 0,
+        }
+        save_json(SCHEDULE_FILE, state)
+
+    posted_hours = state.get("posted_hours") if isinstance(state.get("posted_hours"), list) else []
+    slots = state.get("target_slots_pkt") if isinstance(state.get("target_slots_pkt"), list) else DEFAULT_REEL_HOURS_PKT
+
+    if force:
+        return True, now_pkt.hour, state
+
+    if len(posted_hours) >= DAILY_TARGET_REELS:
+        return False, now_pkt.hour, state
+
+    if now_pkt.hour in slots and now_pkt.hour not in posted_hours:
+        return True, now_pkt.hour, state
+
+    return False, now_pkt.hour, state
+
+
+async def _synth_urdu_tts(text: str, out_mp3: Path, voice: str = "ur-PK-AsadNeural") -> None:
+    import edge_tts
+
+    communicate = edge_tts.Communicate(text=text, voice=voice)
+    await communicate.save(str(out_mp3))
+
+
+def generate_urdu_voiceover(text: str, out_mp3: Path) -> bool:
+    for voice in ("ur-PK-AsadNeural", "ur-PK-UzmaNeural"):
+        try:
+            asyncio.run(_synth_urdu_tts(text, out_mp3, voice=voice))
+            if out_mp3.exists() and out_mp3.stat().st_size > 0:
+                return True
+        except Exception as exc:
+            print(f"edge-tts warning ({voice}): {exc}")
+    return False
+
+
+def _probe_duration(media_path: Path) -> float:
+    try:
+        out = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(media_path),
+            ],
+            text=True,
+        ).strip()
+        val = float(out)
+        return val if val > 0 else 45.0
+    except Exception:
+        return 45.0
+
+
+def build_vertical_news_reel(
+    clip_paths: list[Path],
+    out_path: Path,
+    voice_mp3: Path | None,
+    hook_text: str,
+) -> None:
     work_dir = out_path.parent
-    normalized: list[Path] = []
+    total_dur = _probe_duration(voice_mp3) if (voice_mp3 and voice_mp3.exists()) else 45.0
+    clip_count = max(4, min(5, len(clip_paths)))
+    selected = clip_paths[:clip_count]
+    seg_dur = max(6.0, total_dur / clip_count)
 
+    normalized: list[Path] = []
     for idx, src in enumerate(selected):
         seg = work_dir / f"seg_{idx}.mp4"
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-stream_loop",
-            "-1",
-            "-i",
-            str(src),
-            "-t",
-            str(segment_dur),
-            "-vf",
-            "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30",
-            "-af",
-            "aformat=sample_rates=48000:channel_layouts=stereo,loudnorm=I=-16:TP=-1.5:LRA=11",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-crf",
-            "20",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            str(seg),
-        ]
-        subprocess.run(cmd, check=True)
+        zoom = "zoompan=z='min(zoom+0.0008,1.15)':d=1:s=1080x1920:fps=30"
+        vf = (
+            "scale=1080:1920:force_original_aspect_ratio=increase,"
+            "crop=1080:1920,setsar=1,fps=30,"
+            f"{zoom}"
+        )
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-stream_loop",
+                "-1",
+                "-i",
+                str(src),
+                "-t",
+                f"{seg_dur:.2f}",
+                "-vf",
+                vf,
+                "-an",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-crf",
+                "19",
+                "-pix_fmt",
+                "yuv420p",
+                str(seg),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         normalized.append(seg)
 
     concat_list = work_dir / "concat.txt"
@@ -292,25 +416,46 @@ def build_vertical_news_reel(clip_paths: list[Path], out_path: Path, voice_mp3: 
             str(merged_video),
         ],
         check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
 
-    if voice_mp3 and voice_mp3.exists():
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-y",
-                "-i",
-                str(merged_video),
-                "-i",
-                str(voice_mp3),
+    # Top-left DPU logo overlay + hook banner (if logo exists)
+    safe_hook = hook_text.replace("'", "").replace(":", " -")
+    if LOGO_PATH.exists():
+        filter_complex = (
+            "[1:v]scale=140:-1,format=rgba,colorchannelmixer=aa=0.92[logo];"
+            "[0:v][logo]overlay=28:28:format=auto[vlogo];"
+            "[vlogo]drawbox=x=28:y=1680:w=1024:h=120:color=black@0.65:t=fill,"
+            "drawtext=fontfile=/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf:"
+            f"text='{safe_hook}':fontcolor=yellow:fontsize=38:x=(w-text_w)/2:y=1718[vout]"
+        )
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(merged_video),
+            "-i",
+            str(LOGO_PATH),
+        ]
+        if voice_mp3 and voice_mp3.exists():
+            cmd.extend(["-i", str(voice_mp3)])
+            filter_complex += ";[2:a]loudnorm=I=-16:TP=-1.5:LRA=11[aout]"
+            cmd.extend([
                 "-filter_complex",
-                "[0:a]volume=0.22[bg];[1:a]volume=1.15[vo];[bg][vo]amix=inputs=2:duration=first,loudnorm=I=-16:TP=-1.5:LRA=11[aout]",
+                filter_complex,
                 "-map",
-                "0:v:0",
+                "[vout]",
                 "-map",
                 "[aout]",
                 "-c:v",
-                "copy",
+                "libx264",
+                "-preset",
+                "fast",
+                "-crf",
+                "19",
+                "-pix_fmt",
+                "yuv420p",
                 "-c:a",
                 "aac",
                 "-b:a",
@@ -318,11 +463,54 @@ def build_vertical_news_reel(clip_paths: list[Path], out_path: Path, voice_mp3: 
                 "-movflags",
                 "+faststart",
                 str(out_path),
-            ],
-            check=True,
-        )
+            ])
+        else:
+            cmd.extend([
+                "-filter_complex",
+                filter_complex,
+                "-map",
+                "[vout]",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-crf",
+                "19",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                str(out_path),
+            ])
+        subprocess.run(cmd, check=True)
     else:
-        out_path.write_bytes(merged_video.read_bytes())
+        if voice_mp3 and voice_mp3.exists():
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-i",
+                    str(merged_video),
+                    "-i",
+                    str(voice_mp3),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "1:a:0",
+                    "-c:v",
+                    "copy",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                    "-movflags",
+                    "+faststart",
+                    str(out_path),
+                ],
+                check=True,
+            )
+        else:
+            out_path.write_bytes(merged_video.read_bytes())
 
 
 def _raise_with_body(resp: requests.Response, phase: str) -> None:
@@ -334,13 +522,9 @@ def _raise_with_body(resp: requests.Response, phase: str) -> None:
 def upload_and_publish_reel(page_id: str, token: str, video_path: Path, description: str) -> str:
     reels_url = f"https://graph.facebook.com/{GRAPH_VERSION}/{page_id}/video_reels"
 
-    # 1. Start
     start_resp = requests.post(
         reels_url,
-        params={
-            "upload_phase": "start",
-            "access_token": token,
-        },
+        params={"upload_phase": "start", "access_token": token},
         timeout=30,
     )
     _raise_with_body(start_resp, "start")
@@ -350,7 +534,6 @@ def upload_and_publish_reel(page_id: str, token: str, video_path: Path, descript
         f"https://rupload.facebook.com/video-upload/{GRAPH_VERSION}/{video_id}"
     )
 
-    # 2. Transfer
     file_size = video_path.stat().st_size
     with video_path.open("rb") as fh:
         transfer_resp = requests.post(
@@ -366,7 +549,6 @@ def upload_and_publish_reel(page_id: str, token: str, video_path: Path, descript
         )
     _raise_with_body(transfer_resp, "transfer")
 
-    # 3. Finish
     finish_resp = requests.post(
         reels_url,
         params={
@@ -385,83 +567,64 @@ def upload_and_publish_reel(page_id: str, token: str, video_path: Path, descript
 def main() -> None:
     page_id = require_env("FB_PAGE_ID")
     page_token = get_fb_token()
-    bucket = require_env("R2_BUCKET")
-    delete_after_post = os.getenv("DELETE_AFTER_POST", "false").lower() == "true"
     force_run = os.getenv("FORCE_RUN", "false").lower() == "true"
 
     post_now, current_hour, state = should_post_now(page_id, page_token, force_run)
     if not post_now:
         print(
-            f"Not a scheduled best slot ({current_hour}:00 PKT). "
-            f"Today's slots: {state.get('best_hours_pkt')}. Skipping."
+            f"Not a scheduled slot or daily target ({DAILY_TARGET_REELS}) reached "
+            f"({current_hour}:00 PKT). Skipping."
         )
         return
 
-    history = load_json(HISTORY_FILE, {"posted_keys": [], "posted_combos": [], "runs": []})
-    if not isinstance(history.get("posted_keys"), list):
-        history["posted_keys"] = []
-    if not isinstance(history.get("posted_combos"), list):
-        history["posted_combos"] = []
-    if not isinstance(history.get("runs"), list):
-        history["runs"] = []
+    history = load_json(HISTORY_FILE, {"posted_hashes": [], "runs": []})
+    posted_hashes = set(history.get("posted_hashes", []) if isinstance(history.get("posted_hashes"), list) else [])
 
-    posted_set = set(history["posted_keys"])
-    posted_combos = set(history["posted_combos"])
+    news_items = fetch_latest_pakistan_news(limit=8)
+    package = build_news_reel_package(news_items)
 
-    s3 = r2_client()
-    candidates = list_candidate_clips(s3, bucket, posted_set)
-    if not candidates:
-        print("No new unposted news clips in R2 bucket. Skipping.")
-        return
-
-    random.shuffle(candidates)
-    chosen_keys = candidates[:3]
-    h = combo_hash(chosen_keys)
-    if h in posted_combos:
-        print("This clip combination was already posted. Skipping.")
+    digest = hashlib.sha256(package["narration_urdu"].encode("utf-8")).hexdigest()[:16]
+    if digest in posted_hashes and not force_run:
+        print("Duplicate news reel package detected. Skipping.")
         return
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        local_clips: list[Path] = []
-        for idx, key in enumerate(chosen_keys):
-            dst = tmp_dir / f"in_{idx}_{Path(key).name}"
-            s3.download_file(bucket, key, str(dst))
-            local_clips.append(dst)
-
         voice_mp3 = tmp_dir / "urdu_voice.mp3"
-        has_voice = generate_urdu_voiceover(
-            "ڈیلی پاکستان اپڈیٹ: تازہ ترین خبروں کے ساتھ۔",
-            voice_mp3,
+        has_voice = generate_urdu_voiceover(package["narration_urdu"], voice_mp3)
+
+        clips = fetch_stock_clips_for_news(package["clip_queries"], tmp_dir, target_count=5)
+        out_reel = tmp_dir / "daily_pakistan_reel.mp4"
+        build_vertical_news_reel(
+            clips,
+            out_reel,
+            voice_mp3 if has_voice else None,
+            package["hook_urdu"],
         )
 
-        out_reel = tmp_dir / "daily_pakistan_reel.mp4"
-        build_vertical_news_reel(local_clips, out_reel, voice_mp3 if has_voice else None)
-
-        caption = generate_news_reel_caption(chosen_keys)
-        video_id = upload_and_publish_reel(page_id, page_token, out_reel, caption)
+        video_id = upload_and_publish_reel(page_id, page_token, out_reel, package["caption"])
         print(f"Published Daily Pakistan Update Reel ID: {video_id}")
 
-        if delete_after_post:
-            for key in chosen_keys:
-                s3.delete_object(Bucket=bucket, Key=key)
-                print(f"Deleted from R2: {key}")
-
-    history["posted_keys"] = list(dict.fromkeys(history["posted_keys"] + chosen_keys))
-    history["posted_combos"] = list(dict.fromkeys(history["posted_combos"] + [h]))
-    history["runs"].append(
+    posted_hashes.add(digest)
+    history["posted_hashes"] = list(posted_hashes)[-200:]
+    runs = history.get("runs") if isinstance(history.get("runs"), list) else []
+    runs.append(
         {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "pkt_hour": current_hour,
             "video_id": video_id,
-            "sources": chosen_keys,
+            "queries": package["clip_queries"],
         }
     )
+    history["runs"] = runs[-100:]
     save_json(HISTORY_FILE, history)
 
-    if current_hour not in state.get("posted_hours", []):
-        state.setdefault("posted_hours", []).append(current_hour)
-        save_json(SCHEDULE_FILE, state)
+    posted_hours = state.get("posted_hours") if isinstance(state.get("posted_hours"), list) else []
+    if current_hour not in posted_hours:
+        posted_hours.append(current_hour)
+    state["posted_hours"] = posted_hours
+    state["posted_count"] = len(posted_hours)
+    save_json(SCHEDULE_FILE, state)
 
 
 if __name__ == "__main__":
