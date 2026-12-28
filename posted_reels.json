@@ -1,32 +1,19 @@
-[
-  "https://arynews.tv/us-china-agree-to-extend-trade-truce-for-six-months-despite-chip-tensions",
-  "https://www.dawn.com/news/2052466/economic-agenda-27",
-  "https://www.dawn.com/news/2052543/israels-new-pm-vows-no-surrender-after-violent-anti-government-protests",
-  "https://www.dawn.com/news/2052559/fo-summons-new-delhi-diplomat-lodges-protest-over-pakistani-farmers-killing-by-indian-force",
-  "https://www.dawn.com/news/2052685/israeli-forces-resume-air-strikes-tank-shelling-in-gaza",
-  "https://www.dawn.com/news/2052693/eisenkot-vows-no-surrender-after-violent-anti-govt-protests",
-  "https://www.dawn.com/news/2052709/shehbaz-takes-170-firms-to-oman-for-business-forum",
-  "https://www.dawn.com/news/2052782/bangladesh-tightens-security-ahead-of-ex-pm-hasinas-possible-return",
-  "https://www.dawn.com/news/2052793/dg-ispr-foreign-secretary-address-press-briefing-on-reko-diq-attack",
-  "https://www.dawn.com/news/2052793/transnational-terrorism-dg-ispr-details-india-afghanistan-nexus-behind-reko-diq-attack",
-  "https://www.dawn.com/news/2052811/govt-extends-austerity-measures-until-march-2027",
-  "https://www.dawn.com/news/2052840/israeli-shells-hit-un-aid-centre-sheltering-displaced-people-in-gaza-killing-3",
-  "https://www.dawn.com/news/2053003/pakistan-oman-reaffirm-commitment-to-continuing-mediation-efforts-amid-regional-conflict",
-  "https://www.dawn.com/news/2053010/new-israel-pm-eisenkot-in-us-to-befriend-trump-and-reverse-dwindling-support",
-  "https://www.dawn.com/news/2053010/trump-israels-eisenkot-to-meet-for-first-time-with-iran-and-gaza-on-agenda",
-  "https://www.dawn.com/news/2053059/pakistan-rejects-indias-unilateral-legislative-changes-on-delimitation-in-occupied-kashmir",
-  "https://www.dawn.com/news/2053193/a-year-not-to-remember",
-  "https://www.dawn.com/news/2053219/trump-backs-israel-against-hamas-expects-israeli-pullback-from-syria-after-first-meeting-with-eisenkot",
-  "https://www.dawn.com/news/2053222/in-meeting-with-sri-lanka-minister-pm-calls-for-intensified-cooperation-in-countering-terrorism-narcotics",
-  "https://www.dawn.com/news/2053227/pakistan-strikes-terrorist-camps-hideouts-in-afghanistans-paktika",
-  "https://www.dawn.com/news/2053250/kabuls-intransigence-and-the-future-of-pakistan-afghan-relations",
-  "https://www.dawn.com/news/2053272/pm-shehbaz-calls-for-seamless-synergy-among-all-elements-of-national-power-to-combat-terrorism",
-  "https://www.dawn.com/news/2053455/at-least-14-killed-32-injured-in-suicide-attack-during-funeral-prayers-in-kps-khyber",
-  "https://www.dawn.com/news/2053455/at-least-27-killed-37-injured-in-suicide-attack-during-funeral-prayers-in-kps-khyber",
-  "https://www.dawn.com/news/2053455/over-20-killed-30-injured-in-suicide-attack-during-funeral-prayers-in-kps-khyber",
-  "https://www.dawn.com/news/2053488/quaids-pakistan-is-shining-pm-shehbaz-pays-tribute-to-countrys-founder-ahead-of-his-150th-birth-anniversary",
-  "https://www.dawn.com/news/2053697/on-quaids-150th-birth-anniversary-rulers-pledge-to-demonstrate-practical-commitment-to-his-ideals",
-  "https://www.dawn.com/news/2053707/12-suspects-arrested-case-registered-in-connection-with-suicide-attack-in-khyber",
-  "https://www.dawn.com/news/2053718/president-pm-praise-christian-communitys-contributions-to-pakistans-development-in-christmas-messages",
-  "https://www.dawn.com/news/2053731/bangladesh-ex-pm-hasina-to-return-home-via-land-border-on-monday-party"
-]
+{
+  "posted_hashes": [
+    "43d1d0ea2f656c29"
+  ],
+  "runs": [
+    {
+      "timestamp": "2026-12-28T16:34:01.989706+00:00",
+      "pkt_hour": 21,
+      "video_id": "2612624716231502",
+      "queries": [
+        "pakistan news studio",
+        "city traffic aerial",
+        "business office meeting",
+        "newspaper headlines",
+        "government building"
+      ]
+    }
+  ]
+}
