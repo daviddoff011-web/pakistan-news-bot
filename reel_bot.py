@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
+from PIL import Image, ImageDraw, ImageFont
 
 GRAPH_VERSION = os.getenv("FB_GRAPH_VERSION", "v27.0").strip()
 HISTORY_FILE = Path(os.getenv("REEL_HISTORY_FILE", "posted_reels_history.json"))
@@ -22,11 +23,22 @@ PKT = timezone(timedelta(hours=5))
 DAILY_TARGET_REELS = int(os.getenv("DAILY_TARGET_REELS", "5"))
 DEFAULT_REEL_HOURS_PKT = [9, 12, 15, 18, 21]
 
+MIN_DURATION_SEC = float(os.getenv("MIN_REEL_DURATION_SEC", "90"))
+TARGET_DURATION_SEC = float(os.getenv("TARGET_REEL_DURATION_SEC", "110"))
+MAX_DURATION_SEC = float(os.getenv("MAX_REEL_DURATION_SEC", "130"))
+
 NEWS_FEEDS = [
-    ("Geo News", "https://www.geo.tv/rss/1/1"),
-    ("ARY News", "https://arynews.tv/feed/"),
-    ("Dawn News", "https://www.dawn.com/feeds/home"),
-    ("Samaa News", "https://www.samaa.tv/feeds/news/"),
+    ("Geo", "https://www.geo.tv/rss/1/1"),
+    ("ARY", "https://arynews.tv/feed/"),
+    ("Dawn", "https://www.dawn.com/feeds/home"),
+    ("Samaa", "https://www.samaa.tv/feeds/news/"),
+    ("UrduPoint", "https://www.urdupoint.com/en/sitemap/news.xml"),
+]
+
+SOURCE_WORDS_TO_STRIP = [
+    "geo news", "geo tv", "ary news", "ary", "dawn news", "dawn",
+    "samaa tv", "samaa news", "samaa", "urdupoint", "express news",
+    "جیو نیوز", "اے آر وائی", "ڈان نیوز", "سماء نیوز", "اردو پوائنٹ",
 ]
 
 
@@ -64,22 +76,57 @@ def save_json(path: Path, data: dict) -> None:
 
 def _clean_text(raw: str) -> str:
     text = re.sub(r"<[^>]+>", " ", raw or "")
+    text = re.sub(r"&[a-zA-Z0-9#]+;", " ", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
-def fetch_latest_pakistan_news(limit: int = 8) -> list[dict]:
+def strip_sources(text: str) -> str:
+    cleaned = text or ""
+    for word in SOURCE_WORDS_TO_STRIP:
+        cleaned = re.sub(rf"\b{re.escape(word)}\b", "", cleaned, flags=re.IGNORECASE)
+        cleaned = cleaned.replace(word, "")
+    cleaned = re.sub(r"\s+([।.,!?])", r"\1", cleaned)
+    return re.sub(r"\s{2,}", " ", cleaned).strip()
+
+
+def fetch_article_excerpt(url: str) -> str:
+    if not url or not url.startswith("http"):
+        return ""
+    try:
+        r = requests.get(url, timeout=12, headers={"User-Agent": "Mozilla/5.0"})
+        if not r.ok:
+            return ""
+        paras = re.findall(r"<p[^>]*>(.*?)</p>", r.text, flags=re.S | re.I)
+        parts: list[str] = []
+        for p in paras:
+            t = _clean_text(p)
+            if len(t) >= 45:
+                parts.append(t)
+            if len(" ".join(parts)) >= 700:
+                break
+        return strip_sources(" ".join(parts)[:700])
+    except Exception:
+        return ""
+
+
+def fetch_latest_pakistan_news(limit: int = 10) -> list[dict]:
     items: list[dict] = []
-    for source, url in NEWS_FEEDS:
+    for _, url in NEWS_FEEDS:
         try:
             r = requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
             if not r.ok:
                 continue
             root = ET.fromstring(r.content)
-            for item in root.findall(".//item")[:5]:
-                title = _clean_text(item.findtext("title", ""))
-                desc = _clean_text(item.findtext("description", ""))
-                if title:
-                    items.append({"source": source, "title": title, "summary": desc[:240]})
+            nodes = root.findall(".//item")[:4] or root.findall(".//{*}url")[:4]
+            for node in nodes:
+                title = _clean_text(node.findtext("title", "") or node.findtext("{*}loc", ""))
+                desc = _clean_text(node.findtext("description", ""))
+                link = _clean_text(node.findtext("link", ""))
+                detail = fetch_article_excerpt(link) if link.endswith((".html", "/")) or "http" in link else ""
+                combined = strip_sources(f"{desc} {detail}".strip())
+                title_clean = strip_sources(title)
+                if title_clean and not title_clean.startswith("http"):
+                    items.append({"title": title_clean, "detail": combined[:550]})
         except Exception:
             continue
 
@@ -89,9 +136,8 @@ def fetch_latest_pakistan_news(limit: int = 8) -> list[dict]:
 
     return [
         {
-            "source": "Daily Pakistan Update",
-            "title": "Pakistan Latest Headlines and National Updates",
-            "summary": "Economy, sports, technology, and breaking developments across Pakistan.",
+            "title": "پاکستان میں معاشی، سیاسی اور عوامی پیش رفت",
+            "detail": "ملک کے مختلف شہروں میں مہنگائی، توانائی، تجارت اور عوامی سہولیات سے متعلق اہم فیصلے زیر غور ہیں۔",
         }
     ]
 
@@ -104,11 +150,11 @@ def _llm_generate_json(prompt: str) -> dict | None:
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {groq_key}"},
                 json={
-                    "model": "llama-3.1-8b-instant",
+                    "model": "llama-3.3-70b-versatile",
                     "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.6,
+                    "temperature": 0.65,
                 },
-                timeout=30,
+                timeout=45,
             )
             if r.ok:
                 content = r.json()["choices"][0]["message"]["content"].strip()
@@ -124,7 +170,7 @@ def _llm_generate_json(prompt: str) -> dict | None:
             r = requests.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}",
                 json={"contents": [{"parts": [{"text": prompt}]}]},
-                timeout=30,
+                timeout=45,
             )
             if r.ok:
                 parts = (
@@ -144,181 +190,67 @@ def _llm_generate_json(prompt: str) -> dict | None:
 
 
 def build_news_reel_package(news_items: list[dict]) -> dict:
-    primary = news_items[0]
-    headlines = " | ".join(f"{n['source']}: {n['title']}" for n in news_items[:5])
+    briefs = "\n".join(
+        f"- {n['title']}: {n['detail']}" for n in news_items[:6]
+    )
 
     prompt = (
-        "You are a viral Urdu news reel producer for Daily Pakistan Update. "
-        f"Based on these news items: {headlines}\n"
+        "You are an Urdu news reel scriptwriter for Pakistan audience.\n"
+        "Combine details from these multiple news items into ONE complete, engaging Urdu reel script "
+        "(about 190-240 Urdu words so spoken voiceover is 95-120 seconds).\n"
+        "CRITICAL RULE: NEVER mention any news channel, website, reporter, or source name "
+        "(no Geo, ARY, Dawn, Samaa, UrduPoint, etc.).\n"
+        f"News details:\n{briefs}\n\n"
         "Return STRICT JSON with keys:\n"
-        '- "hook_urdu": short 1-sentence curiosity hook in Urdu (max 12 words)\n'
-        '- "narration_urdu": 4-5 short Urdu sentences (~45-65 seconds spoken) covering the news with a strong ending CTA\n'
-        '- "clip_queries": list of 5 concise English stock-video search queries related to the news\n'
-        '- "caption": Facebook Reel caption in Urdu + 1 short line + 5 hashtags'
+        '- "hook_urdu": 1 punchy Urdu hook (max 10 words)\n'
+        '- "narration_urdu": full detailed Urdu narration with hook, 4-5 news points, impact, and ending CTA\n'
+        '- "clip_queries": list of 5 concrete English stock-video queries matching the stories\n'
+        '- "caption": short Urdu caption + 5 relevant hashtags (no source names)'
     )
     parsed = _llm_generate_json(prompt)
 
-    if parsed and isinstance(parsed.get("narration_urdu"), str):
+    if parsed and isinstance(parsed.get("narration_urdu"), str) and len(parsed["narration_urdu"].strip()) > 120:
         queries = parsed.get("clip_queries")
         if not isinstance(queries, list) or len(queries) < 4:
             queries = [
-                "pakistan news broadcast studio",
-                "islamabad city skyline",
-                "stock market economy chart",
-                "cricket stadium crowd",
-                "press conference microphone",
+                "pakistan city traffic aerial",
+                "stock market trading screen",
+                "parliament building architecture",
+                "cricket match stadium lights",
+                "modern office meeting room",
             ]
         return {
-            "hook_urdu": str(parsed.get("hook_urdu") or "پاکستان کی یہ بڑی خبر آپ کو حیران کر دے گی!").strip(),
-            "narration_urdu": parsed["narration_urdu"].strip(),
+            "hook_urdu": strip_sources(str(parsed.get("hook_urdu") or "یہ تفصیلات جان کر آپ چونک جائیں گے!")),
+            "narration_urdu": strip_sources(parsed["narration_urdu"]),
             "clip_queries": [str(q) for q in queries[:5]],
-            "caption": str(
-                parsed.get("caption")
-                or f"{primary['title']} #DailyPakistanUpdate #PakistanNews #BreakingNews #UrduNews #Reels"
-            ).strip(),
-        }
-
-    return {
-        "hook_urdu": "پاکستان کی یہ بڑی خبر آخر تک ضرور سنیں!",
-        "narration_urdu": (
-            f"ڈیلی پاکستان اپڈیٹ: {primary['title']}۔ "
-            "ملکی معیشت، سیاست اور عوامی معاملات پر تازہ صورتحال سامنے آ گئی ہے۔ "
-            "ماہرین کے مطابق آنے والے دنوں میں اس کے اثرات واضح ہوں گے۔ "
-            "مزید خبروں اور اپنی رائے کے لیے پیج کو فالو اور کمنٹ ضرور کریں۔"
-        ),
-        "clip_queries": [
-            "pakistan news studio",
-            "city traffic aerial",
-            "business office meeting",
-            "newspaper headlines",
-            "government building",
-        ],
-        "caption": (
-            f"{primary['title']} — مکمل تفصیل ریِل میں دیکھیں۔ "
-            "#DailyPakistanUpdate #PakistanNews #BreakingNews #UrduNews #Reels"
-        ),
-    }
-
-
-def fetch_stock_clips_for_news(queries: list[str], out_dir: Path, target_count: int = 5) -> list[Path]:
-    pexels_key = os.getenv("PEXELS_API_KEY", "").strip()
-    clips: list[Path] = []
-
-    if pexels_key:
-        for idx, query in enumerate(queries[:target_count]):
-            try:
-                r = requests.get(
-                    "https://api.pexels.com/videos/search",
-                    headers={"Authorization": pexels_key},
-                    params={"query": query, "per_page": 3, "orientation": "portrait"},
-                    timeout=20,
+            "caption": strip_sources(
+                str(
+                    parsed.get("caption")
+                    or "مکمل تفصیل اور اہم پیش رفت۔ #PakistanNews #BreakingNews #UrduNews #Reels #Updates"
                 )
-                if not r.ok:
-                    continue
-                videos = r.json().get("videos", [])
-                if not videos:
-                    continue
-                video_files = videos[0].get("video_files", [])
-                hd_files = [
-                    vf for vf in video_files
-                    if (vf.get("height") or 0) >= 720 and vf.get("link")
-                ]
-                chosen = (hd_files or video_files)[0]
-                url = chosen.get("link")
-                if not url:
-                    continue
-                dst = out_dir / f"stock_{idx}.mp4"
-                dl = requests.get(url, timeout=60)
-                if dl.ok and len(dl.content) > 50_000:
-                    dst.write_bytes(dl.content)
-                    clips.append(dst)
-            except Exception:
-                continue
-
-    # Fallback: generate 5 HD dark news motion segments locally if Pexels is unavailable
-    palette = ["#0b1f3a", "#14281d", "#2b1215", "#1b1e3b", "#1f2421"]
-    while len(clips) < target_count:
-        idx = len(clips)
-        color = palette[idx % len(palette)]
-        dst = out_dir / f"fallback_{idx}.mp4"
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                f"color=c={color}:s=1080x1920:r=30:d=10",
-                "-f",
-                "lavfi",
-                "-i",
-                "anullsrc=r=48000:cl=stereo",
-                "-t",
-                "10",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "fast",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "aac",
-                str(dst),
-            ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        clips.append(dst)
-
-    return clips[:target_count]
-
-
-def should_post_now(page_id: str, token: str, force: bool) -> tuple[bool, int, dict]:
-    now_pkt = datetime.now(PKT)
-    today = now_pkt.strftime("%Y-%m-%d")
-    state = load_json(SCHEDULE_FILE, {})
-
-    if state.get("date") != today:
-        state = {
-            "date": today,
-            "target_slots_pkt": DEFAULT_REEL_HOURS_PKT[:DAILY_TARGET_REELS],
-            "posted_hours": [],
-            "posted_count": 0,
+            ),
         }
-        save_json(SCHEDULE_FILE, state)
 
-    posted_hours = state.get("posted_hours") if isinstance(state.get("posted_hours"), list) else []
-    slots = state.get("target_slots_pkt") if isinstance(state.get("target_slots_pkt"), list) else DEFAULT_REEL_HOURS_PKT
-
-    if force:
-        return True, now_pkt.hour, state
-
-    if len(posted_hours) >= DAILY_TARGET_REELS:
-        return False, now_pkt.hour, state
-
-    if now_pkt.hour in slots and now_pkt.hour not in posted_hours:
-        return True, now_pkt.hour, state
-
-    return False, now_pkt.hour, state
-
-
-async def _synth_urdu_tts(text: str, out_mp3: Path, voice: str = "ur-PK-AsadNeural") -> None:
-    import edge_tts
-
-    communicate = edge_tts.Communicate(text=text, voice=voice)
-    await communicate.save(str(out_mp3))
-
-
-def generate_urdu_voiceover(text: str, out_mp3: Path) -> bool:
-    for voice in ("ur-PK-AsadNeural", "ur-PK-UzmaNeural"):
-        try:
-            asyncio.run(_synth_urdu_tts(text, out_mp3, voice=voice))
-            if out_mp3.exists() and out_mp3.stat().st_size > 0:
-                return True
-        except Exception as exc:
-            print(f"edge-tts warning ({voice}): {exc}")
-    return False
+    # Detailed fallback (~100s when padded if needed)
+    base_points = [n["detail"] or n["title"] for n in news_items[:5]]
+    narration = (
+        "پاکستان کی ان خبروں کی مکمل تفصیل جو ہر شہری کے لیے جاننا ضروری ہے۔ "
+        + " ".join(base_points)
+        + " ان پیش رفت کے اثرات آنے والے دنوں میں معیشت، کاروبار اور روزمرہ زندگی پر نظر آئیں گے۔ "
+        "مزید تفصیلی خبروں کے لیے فالو کریں اور کمنٹ میں اپنی رائے ضرور دیں۔"
+    )
+    return {
+        "hook_urdu": "یہ تفصیلات آخر تک ضرور سنیں!",
+        "narration_urdu": strip_sources(narration),
+        "clip_queries": [
+            "city highway traffic night",
+            "financial charts economy",
+            "government press briefing",
+            "business conference discussion",
+            "urban skyline sunset",
+        ],
+        "caption": "مکمل تفصیل اور اہم پیش رفت۔ #PakistanNews #BreakingNews #UrduNews #Reels #Updates",
+    }
 
 
 def _probe_duration(media_path: Path) -> float:
@@ -335,11 +267,172 @@ def _probe_duration(media_path: Path) -> float:
                 str(media_path),
             ],
             text=True,
+            stderr=subprocess.DEVNULL,
         ).strip()
         val = float(out)
-        return val if val > 0 else 45.0
+        return val if val > 0 else 0.0
     except Exception:
-        return 45.0
+        return 0.0
+
+
+def fetch_stock_clips_for_news(queries: list[str], out_dir: Path, target_count: int = 5) -> list[Path]:
+    pexels_key = os.getenv("PEXELS_API_KEY", "").strip()
+    pixabay_key = os.getenv("PIXABAY_API_KEY", "").strip()
+    clips: list[Path] = []
+
+    if pexels_key:
+        for idx, query in enumerate(queries[:target_count]):
+            try:
+                r = requests.get(
+                    "https://api.pexels.com/videos/search",
+                    headers={"Authorization": pexels_key},
+                    params={"query": query, "per_page": 5, "orientation": "portrait"},
+                    timeout=20,
+                )
+                if not r.ok:
+                    continue
+                for vid in r.json().get("videos", []):
+                    files = sorted(
+                        [vf for vf in vid.get("video_files", []) if vf.get("link")],
+                        key=lambda x: (x.get("height") or 0),
+                        reverse=True,
+                    )
+                    if not files:
+                        continue
+                    dst = out_dir / f"pexels_{idx}.mp4"
+                    dl = requests.get(files[0]["link"], timeout=60)
+                    if dl.ok and len(dl.content) > 200_000:
+                        dst.write_bytes(dl.content)
+                        if _probe_duration(dst) >= 3.0:
+                            clips.append(dst)
+                            break
+            except Exception:
+                continue
+
+    if len(clips) < target_count and pixabay_key:
+        for idx, query in enumerate(queries):
+            if len(clips) >= target_count:
+                break
+            try:
+                r = requests.get(
+                    "https://pixabay.com/api/videos/",
+                    params={"key": pixabay_key, "q": query, "per_page": 4},
+                    timeout=20,
+                )
+                if not r.ok:
+                    continue
+                for hit in r.json().get("hits", []):
+                    videos = hit.get("videos", {})
+                    url = (videos.get("large") or videos.get("medium") or {}).get("url")
+                    if not url:
+                        continue
+                    dst = out_dir / f"pixabay_{len(clips)}.mp4"
+                    dl = requests.get(url, timeout=60)
+                    if dl.ok and len(dl.content) > 200_000:
+                        dst.write_bytes(dl.content)
+                        if _probe_duration(dst) >= 3.0:
+                            clips.append(dst)
+                            break
+            except Exception:
+                continue
+
+    # Rich animated fallback clips (never blank/black)
+    themes = [
+        ("#0a192f", "#172a45", "01"),
+        ("#0f291e", "#1d4d38", "02"),
+        ("#2a1116", "#591c26", "03"),
+        ("#1b1636", "#352a69", "04"),
+        ("#241b0b", "#4d3814", "05"),
+    ]
+    while len(clips) < target_count:
+        i = len(clips)
+        c1, c2, tag = themes[i % len(themes)]
+        img_path = out_dir / f"card_{i}.png"
+        img = Image.new("RGB", (1080, 1920), c1)
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([0, 0, 1080, 1920], fill=c1)
+        draw.ellipse([140, 560, 940, 1360], outline=c2, width=18)
+        draw.rectangle([90, 920, 990, 1010], fill="#f59e0b")
+        font = ImageFont.load_default()
+        draw.text((490, 955), f"UPDATE {tag}", fill="#0b1120", font=font)
+        img.save(img_path)
+
+        dst = out_dir / f"motion_{i}.mp4"
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-loop", "1", "-i", str(img_path),
+                "-t", "24",
+                "-vf", "scale=1080:1920,zoompan=z='min(zoom+0.0012,1.18)':d=1:s=1080x1920:fps=30,format=yuv420p",
+                "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+                str(dst),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        clips.append(dst)
+
+    return clips[:target_count]
+
+
+async def _synth_urdu_tts(text: str, out_mp3: Path, voice: str = "ur-PK-AsadNeural") -> None:
+    import edge_tts
+
+    communicate = edge_tts.Communicate(text=text, voice=voice, rate="+0%")
+    await communicate.save(str(out_mp3))
+
+
+def generate_urdu_voiceover(text: str, out_mp3: Path) -> bool:
+    for voice in ("ur-PK-AsadNeural", "ur-PK-UzmaNeural"):
+        try:
+            asyncio.run(_synth_urdu_tts(text, out_mp3, voice=voice))
+            if out_mp3.exists() and out_mp3.stat().st_size > 10_000:
+                return True
+        except Exception as exc:
+            print(f"edge-tts warning ({voice}): {exc}")
+    return False
+
+
+def pad_voice_to_min_duration(voice_mp3: Path, out_mp3: Path, min_sec: float) -> Path:
+    dur = _probe_duration(voice_mp3)
+    if dur >= min_sec:
+        return voice_mp3
+    pad_sec = max(1.0, min_sec - dur)
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-i", str(voice_mp3),
+            "-af", f"apad=pad_dur={pad_sec:.2f},atrim=0:{min_sec:.2f}",
+            "-c:a", "aac", "-b:a", "192k", str(out_mp3),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return out_mp3
+
+
+def render_hook_overlay_png(hook_text: str, out_png: Path) -> None:
+    img = Image.new("RGBA", (1024, 150), (10, 15, 28, 215))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([0, 0, 1024, 12], fill="#f59e0b")
+    font_candidates = [
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
+    ]
+    font = None
+    for fp in font_candidates:
+        if Path(fp).exists():
+            font = ImageFont.truetype(fp, 44)
+            break
+    if font is None:
+        font = ImageFont.load_default()
+
+    bbox = draw.textbbox((0, 0), hook_text, font=font)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    x = max(20, (1024 - tw) // 2)
+    y = max(24, (150 - th) // 2)
+    draw.text((x, y), hook_text, fill="#fde047", font=font)
+    img.save(out_png)
 
 
 def build_vertical_news_reel(
@@ -349,41 +442,27 @@ def build_vertical_news_reel(
     hook_text: str,
 ) -> None:
     work_dir = out_path.parent
-    total_dur = _probe_duration(voice_mp3) if (voice_mp3 and voice_mp3.exists()) else 45.0
-    clip_count = max(4, min(5, len(clip_paths)))
-    selected = clip_paths[:clip_count]
-    seg_dur = max(6.0, total_dur / clip_count)
+    voice_dur = _probe_duration(voice_mp3) if (voice_mp3 and voice_mp3.exists()) else TARGET_DURATION_SEC
+    total_dur = min(MAX_DURATION_SEC, max(MIN_DURATION_SEC, voice_dur))
+
+    audio_input = voice_mp3
+    if voice_mp3 and voice_mp3.exists() and voice_dur < MIN_DURATION_SEC:
+        padded = work_dir / "voice_padded.m4a"
+        audio_input = pad_voice_to_min_duration(voice_mp3, padded, MIN_DURATION_SEC)
+
+    clip_count = 5
+    selected = [clip_paths[i % len(clip_paths)] for i in range(clip_count)]
+    seg_dur = total_dur / clip_count
 
     normalized: list[Path] = []
     for idx, src in enumerate(selected):
         seg = work_dir / f"seg_{idx}.mp4"
-        zoom = "zoompan=z='min(zoom+0.0008,1.15)':d=1:s=1080x1920:fps=30"
-        vf = (
-            "scale=1080:1920:force_original_aspect_ratio=increase,"
-            "crop=1080:1920,setsar=1,fps=30,"
-            f"{zoom}"
-        )
         subprocess.run(
             [
-                "ffmpeg",
-                "-y",
-                "-stream_loop",
-                "-1",
-                "-i",
-                str(src),
-                "-t",
-                f"{seg_dur:.2f}",
-                "-vf",
-                vf,
-                "-an",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "fast",
-                "-crf",
-                "19",
-                "-pix_fmt",
-                "yuv420p",
+                "ffmpeg", "-y", "-stream_loop", "-1", "-i", str(src),
+                "-t", f"{seg_dur:.2f}",
+                "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p",
+                "-an", "-c:v", "libx264", "-preset", "fast", "-crf", "20",
                 str(seg),
             ],
             check=True,
@@ -393,124 +472,52 @@ def build_vertical_news_reel(
         normalized.append(seg)
 
     concat_list = work_dir / "concat.txt"
-    concat_list.write_text(
-        "\n".join(f"file '{p.as_posix()}'" for p in normalized) + "\n",
-        encoding="utf-8",
-    )
+    concat_list.write_text("\n".join(f"file '{p.as_posix()}'" for p in normalized) + "\n", encoding="utf-8")
 
     merged_video = work_dir / "merged.mp4"
     subprocess.run(
         [
-            "ffmpeg",
-            "-y",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-i",
-            str(concat_list),
-            "-c",
-            "copy",
-            "-movflags",
-            "+faststart",
-            str(merged_video),
+            "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list),
+            "-c", "copy", "-movflags", "+faststart", str(merged_video),
         ],
         check=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
 
-    # Top-left DPU logo overlay + hook banner (if logo exists)
-    safe_hook = hook_text.replace("'", "").replace(":", " -")
-    if LOGO_PATH.exists():
-        filter_complex = (
-            "[1:v]scale=140:-1,format=rgba,colorchannelmixer=aa=0.92[logo];"
-            "[0:v][logo]overlay=28:28:format=auto[vlogo];"
-            "[vlogo]drawbox=x=28:y=1680:w=1024:h=120:color=black@0.65:t=fill,"
-            "drawtext=fontfile=/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf:"
-            f"text='{safe_hook}':fontcolor=yellow:fontsize=38:x=(w-text_w)/2:y=1718[vout]"
+    hook_png = work_dir / "hook_banner.png"
+    render_hook_overlay_png(hook_text, hook_png)
+
+    inputs = ["-i", str(merged_video), "-i", str(hook_png)]
+    has_logo = LOGO_PATH.exists()
+    if has_logo:
+        inputs.extend(["-i", str(LOGO_PATH)])
+    if audio_input and audio_input.exists():
+        inputs.extend(["-i", str(audio_input)])
+
+    if has_logo:
+        fc = (
+            "[1:v]format=rgba[hook];"
+            "[2:v]scale=140:-1,format=rgba,colorchannelmixer=aa=0.92[logo];"
+            "[0:v][logo]overlay=28:28:format=auto[v1];"
+            "[v1][hook]overlay=28:1670:format=auto[vout]"
         )
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(merged_video),
-            "-i",
-            str(LOGO_PATH),
-        ]
-        if voice_mp3 and voice_mp3.exists():
-            cmd.extend(["-i", str(voice_mp3)])
-            filter_complex += ";[2:a]loudnorm=I=-16:TP=-1.5:LRA=11[aout]"
-            cmd.extend([
-                "-filter_complex",
-                filter_complex,
-                "-map",
-                "[vout]",
-                "-map",
-                "[aout]",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "fast",
-                "-crf",
-                "19",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-movflags",
-                "+faststart",
-                str(out_path),
-            ])
-        else:
-            cmd.extend([
-                "-filter_complex",
-                filter_complex,
-                "-map",
-                "[vout]",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "fast",
-                "-crf",
-                "19",
-                "-pix_fmt",
-                "yuv420p",
-                "-movflags",
-                "+faststart",
-                str(out_path),
-            ])
-        subprocess.run(cmd, check=True)
+        audio_idx = 3
     else:
-        if voice_mp3 and voice_mp3.exists():
-            subprocess.run(
-                [
-                    "ffmpeg",
-                    "-y",
-                    "-i",
-                    str(merged_video),
-                    "-i",
-                    str(voice_mp3),
-                    "-map",
-                    "0:v:0",
-                    "-map",
-                    "1:a:0",
-                    "-c:v",
-                    "copy",
-                    "-c:a",
-                    "aac",
-                    "-b:a",
-                    "192k",
-                    "-movflags",
-                    "+faststart",
-                    str(out_path),
-                ],
-                check=True,
-            )
-        else:
-            out_path.write_bytes(merged_video.read_bytes())
+        fc = (
+            "[1:v]format=rgba[hook];"
+            "[0:v][hook]overlay=28:1670:format=auto[vout]"
+        )
+        audio_idx = 2
+
+    cmd = ["ffmpeg", "-y", *inputs, "-filter_complex", fc, "-map", "[vout]"]
+    if audio_input and audio_input.exists():
+        cmd.extend(["-map", f"{audio_idx}:a:0", "-c:a", "aac", "-b:a", "192k", "-shortest"])
+    cmd.extend([
+        "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path),
+    ])
+    subprocess.run(cmd, check=True)
 
 
 def _raise_with_body(resp: requests.Response, phase: str) -> None:
@@ -564,6 +571,35 @@ def upload_and_publish_reel(page_id: str, token: str, video_path: Path, descript
     return str(video_id)
 
 
+def should_post_now(page_id: str, token: str, force: bool) -> tuple[bool, int, dict]:
+    now_pkt = datetime.now(PKT)
+    today = now_pkt.strftime("%Y-%m-%d")
+    state = load_json(SCHEDULE_FILE, {})
+
+    if state.get("date") != today:
+        state = {
+            "date": today,
+            "target_slots_pkt": DEFAULT_REEL_HOURS_PKT[:DAILY_TARGET_REELS],
+            "posted_hours": [],
+            "posted_count": 0,
+        }
+        save_json(SCHEDULE_FILE, state)
+
+    posted_hours = state.get("posted_hours") if isinstance(state.get("posted_hours"), list) else []
+    slots = state.get("target_slots_pkt") if isinstance(state.get("target_slots_pkt"), list) else DEFAULT_REEL_HOURS_PKT
+
+    if force:
+        return True, now_pkt.hour, state
+
+    if len(posted_hours) >= DAILY_TARGET_REELS:
+        return False, now_pkt.hour, state
+
+    if now_pkt.hour in slots and now_pkt.hour not in posted_hours:
+        return True, now_pkt.hour, state
+
+    return False, now_pkt.hour, state
+
+
 def main() -> None:
     page_id = require_env("FB_PAGE_ID")
     page_token = get_fb_token()
@@ -571,16 +607,13 @@ def main() -> None:
 
     post_now, current_hour, state = should_post_now(page_id, page_token, force_run)
     if not post_now:
-        print(
-            f"Not a scheduled slot or daily target ({DAILY_TARGET_REELS}) reached "
-            f"({current_hour}:00 PKT). Skipping."
-        )
+        print(f"Not a scheduled slot or daily target reached ({current_hour}:00 PKT). Skipping.")
         return
 
     history = load_json(HISTORY_FILE, {"posted_hashes": [], "runs": []})
     posted_hashes = set(history.get("posted_hashes", []) if isinstance(history.get("posted_hashes"), list) else [])
 
-    news_items = fetch_latest_pakistan_news(limit=8)
+    news_items = fetch_latest_pakistan_news(limit=10)
     package = build_news_reel_package(news_items)
 
     digest = hashlib.sha256(package["narration_urdu"].encode("utf-8")).hexdigest()[:16]
@@ -601,9 +634,11 @@ def main() -> None:
             voice_mp3 if has_voice else None,
             package["hook_urdu"],
         )
+        final_dur = _probe_duration(out_reel)
+        print(f"Generated reel duration: {final_dur:.1f}s")
 
         video_id = upload_and_publish_reel(page_id, page_token, out_reel, package["caption"])
-        print(f"Published Daily Pakistan Update Reel ID: {video_id}")
+        print(f"Published Reel ID: {video_id}")
 
     posted_hashes.add(digest)
     history["posted_hashes"] = list(posted_hashes)[-200:]
@@ -613,7 +648,7 @@ def main() -> None:
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "pkt_hour": current_hour,
             "video_id": video_id,
-            "queries": package["clip_queries"],
+            "duration_sec": round(final_dur, 1),
         }
     )
     history["runs"] = runs[-100:]
