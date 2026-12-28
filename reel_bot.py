@@ -89,6 +89,22 @@ def strip_sources(text: str) -> str:
     return re.sub(r"\s{2,}", " ", cleaned).strip()
 
 
+def _has_urdu_script(text: str) -> bool:
+    urdu_chars = re.findall(r"[\u0600-\u06FF]", text or "")
+    return len(urdu_chars) >= 40
+
+
+def _shape_urdu(text: str) -> str:
+    try:
+        import arabic_reshaper
+        from bidi.algorithm import get_display
+
+        reshaped = arabic_reshaper.reshape(text)
+        return get_display(reshaped)
+    except Exception:
+        return text
+
+
 def fetch_article_excerpt(url: str) -> str:
     if not url or not url.startswith("http"):
         return ""
@@ -122,7 +138,7 @@ def fetch_latest_pakistan_news(limit: int = 10) -> list[dict]:
                 title = _clean_text(node.findtext("title", "") or node.findtext("{*}loc", ""))
                 desc = _clean_text(node.findtext("description", ""))
                 link = _clean_text(node.findtext("link", ""))
-                detail = fetch_article_excerpt(link) if link.endswith((".html", "/")) or "http" in link else ""
+                detail = fetch_article_excerpt(link) if link.startswith("http") else ""
                 combined = strip_sources(f"{desc} {detail}".strip())
                 title_clean = strip_sources(title)
                 if title_clean and not title_clean.startswith("http"):
@@ -195,53 +211,61 @@ def build_news_reel_package(news_items: list[dict]) -> dict:
     )
 
     prompt = (
-        "You are an Urdu news reel scriptwriter for Pakistan audience.\n"
-        "Combine details from these multiple news items into ONE complete, engaging Urdu reel script "
-        "(about 190-240 Urdu words so spoken voiceover is 95-120 seconds).\n"
-        "CRITICAL RULE: NEVER mention any news channel, website, reporter, or source name "
-        "(no Geo, ARY, Dawn, Samaa, UrduPoint, etc.).\n"
+        "You are an expert Pakistani Urdu news anchor.\n"
+        "Convert the following news details into a 100% PURE URDU script (اردو رسم الخط ONLY).\n"
+        "STRICT RULES:\n"
+        "1. Do NOT write ANY English sentences in hook_urdu, narration_urdu, or caption.\n"
+        "2. Translate every fact naturally into clear Pakistani Urdu (~200-240 words, 95-120 seconds spoken).\n"
+        "3. Do NOT mention any channel, website, reporter, or source name.\n"
+        "4. Only clip_queries must be in English.\n\n"
         f"News details:\n{briefs}\n\n"
         "Return STRICT JSON with keys:\n"
-        '- "hook_urdu": 1 punchy Urdu hook (max 10 words)\n'
-        '- "narration_urdu": full detailed Urdu narration with hook, 4-5 news points, impact, and ending CTA\n'
-        '- "clip_queries": list of 5 concrete English stock-video queries matching the stories\n'
-        '- "caption": short Urdu caption + 5 relevant hashtags (no source names)'
+        '- "hook_urdu": 1 short punchy Urdu hook\n'
+        '- "narration_urdu": full detailed Urdu narration (pure Urdu script)\n'
+        '- "clip_queries": list of 5 concise English stock-video search queries\n'
+        '- "caption": short Urdu caption + 5 hashtags'
     )
-    parsed = _llm_generate_json(prompt)
 
-    if parsed and isinstance(parsed.get("narration_urdu"), str) and len(parsed["narration_urdu"].strip()) > 120:
-        queries = parsed.get("clip_queries")
-        if not isinstance(queries, list) or len(queries) < 4:
-            queries = [
-                "pakistan city traffic aerial",
-                "stock market trading screen",
-                "parliament building architecture",
-                "cricket match stadium lights",
-                "modern office meeting room",
-            ]
-        return {
-            "hook_urdu": strip_sources(str(parsed.get("hook_urdu") or "یہ تفصیلات جان کر آپ چونک جائیں گے!")),
-            "narration_urdu": strip_sources(parsed["narration_urdu"]),
-            "clip_queries": [str(q) for q in queries[:5]],
-            "caption": strip_sources(
-                str(
-                    parsed.get("caption")
-                    or "مکمل تفصیل اور اہم پیش رفت۔ #PakistanNews #BreakingNews #UrduNews #Reels #Updates"
-                )
-            ),
-        }
+    for _ in range(2):
+        parsed = _llm_generate_json(prompt)
+        if parsed and isinstance(parsed.get("narration_urdu"), str):
+            narration = strip_sources(parsed["narration_urdu"])
+            hook = strip_sources(str(parsed.get("hook_urdu") or "پاکستان کی اہم خبریں، مکمل تفصیل آخر تک سنیں!"))
+            if _has_urdu_script(narration):
+                queries = parsed.get("clip_queries")
+                if not isinstance(queries, list) or len(queries) < 4:
+                    queries = [
+                        "pakistan city traffic aerial",
+                        "stock market trading screen",
+                        "government building architecture",
+                        "cricket stadium lights crowd",
+                        "business office meeting room",
+                    ]
+                return {
+                    "hook_urdu": hook if _has_urdu_script(hook) else "پاکستان کی یہ بڑی خبر ضرور سنیں!",
+                    "narration_urdu": narration,
+                    "clip_queries": [str(q) for q in queries[:5]],
+                    "caption": strip_sources(
+                        str(
+                            parsed.get("caption")
+                            or "پاکستان کی تازہ ترین اور اہم ترین خبروں کی مکمل تفصیل۔ #PakistanNews #UrduNews #BreakingNews #Reels #Pakistan"
+                        )
+                    ),
+                }
 
-    # Detailed fallback (~100s when padded if needed)
-    base_points = [n["detail"] or n["title"] for n in news_items[:5]]
-    narration = (
-        "پاکستان کی ان خبروں کی مکمل تفصیل جو ہر شہری کے لیے جاننا ضروری ہے۔ "
-        + " ".join(base_points)
-        + " ان پیش رفت کے اثرات آنے والے دنوں میں معیشت، کاروبار اور روزمرہ زندگی پر نظر آئیں گے۔ "
-        "مزید تفصیلی خبروں کے لیے فالو کریں اور کمنٹ میں اپنی رائے ضرور دیں۔"
-    )
+    # Pure Urdu fallback (NO English text ever goes to voiceover)
     return {
-        "hook_urdu": "یہ تفصیلات آخر تک ضرور سنیں!",
-        "narration_urdu": strip_sources(narration),
+        "hook_urdu": "پاکستان کی اہم پیش رفت، آخر تک ضرور سنیں!",
+        "narration_urdu": (
+            "السلام علیکم، تازہ ترین خبروں کی مکمل تفصیل کے ساتھ۔ "
+            "ملک میں معاشی، سیاسی اور عوامی معاملات پر متعدد اہم پیش رفت سامنے آئی ہیں۔ "
+            "حکومتی اور معاشی سطح پر جاری فیصلوں کا براہِ راست اثر مہنگائی، کاروبار اور روزمرہ زندگی پر پڑ رہا ہے۔ "
+            "توانائی، تجارت اور عوامی سہولیات کے حوالے سے متعلقہ ادارے نئے اقدامات پر کام کر رہے ہیں "
+            "تاکہ آنے والے دنوں میں شہریوں کو بہتر ریلیف فراہم کیا جا سکے۔ "
+            "دوسری جانب کھیلوں، ٹیکنالوجی اور علاقائی صورتحال میں بھی اہم تبدیلیاں دیکھی جا رہی ہیں۔ "
+            "ماہرین کا کہنا ہے کہ آنے والے ہفتے ملکی سمت کے لیے نہایت اہم ثابت ہوں گے۔ "
+            "مزید تازہ ترین اور مستند خبروں کے لیے اس پیج کو فالو کریں، ویڈیو کو شیئر کریں اور کمنٹ میں اپنی رائے ضرور دیں۔"
+        ),
         "clip_queries": [
             "city highway traffic night",
             "financial charts economy",
@@ -249,7 +273,7 @@ def build_news_reel_package(news_items: list[dict]) -> dict:
             "business conference discussion",
             "urban skyline sunset",
         ],
-        "caption": "مکمل تفصیل اور اہم پیش رفت۔ #PakistanNews #BreakingNews #UrduNews #Reels #Updates",
+        "caption": "پاکستان کی تازہ ترین خبروں کی مکمل تفصیل۔ #PakistanNews #UrduNews #BreakingNews #Reels #Pakistan",
     }
 
 
@@ -310,7 +334,7 @@ def fetch_stock_clips_for_news(queries: list[str], out_dir: Path, target_count: 
                 continue
 
     if len(clips) < target_count and pixabay_key:
-        for idx, query in enumerate(queries):
+        for query in queries:
             if len(clips) >= target_count:
                 break
             try:
@@ -336,7 +360,6 @@ def fetch_stock_clips_for_news(queries: list[str], out_dir: Path, target_count: 
             except Exception:
                 continue
 
-    # Rich animated fallback clips (never blank/black)
     themes = [
         ("#0a192f", "#172a45", "01"),
         ("#0f291e", "#1d4d38", "02"),
@@ -415,23 +438,22 @@ def render_hook_overlay_png(hook_text: str, out_png: Path) -> None:
     img = Image.new("RGBA", (1024, 150), (10, 15, 28, 215))
     draw = ImageDraw.Draw(img)
     draw.rectangle([0, 0, 1024, 12], fill="#f59e0b")
-    font_candidates = [
+
+    font = ImageFont.load_default()
+    for fp in (
         "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
         "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
-    ]
-    font = None
-    for fp in font_candidates:
+    ):
         if Path(fp).exists():
             font = ImageFont.truetype(fp, 44)
             break
-    if font is None:
-        font = ImageFont.load_default()
 
-    bbox = draw.textbbox((0, 0), hook_text, font=font)
+    display_text = _shape_urdu(hook_text)
+    bbox = draw.textbbox((0, 0), display_text, font=font)
     tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
     x = max(20, (1024 - tw) // 2)
     y = max(24, (150 - th) // 2)
-    draw.text((x, y), hook_text, fill="#fde047", font=font)
+    draw.text((x, y), display_text, fill="#fde047", font=font)
     img.save(out_png)
 
 
