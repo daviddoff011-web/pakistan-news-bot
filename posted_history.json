@@ -66,5 +66,17 @@
     "ac4c6ed668ccc2da",
     "2cff36232e327766"
   ],
-  "last_posted_ts": 1798429560.6150928
+  "last_posted_ts": 1798429560.6150928,
+  "hashes": [
+    "80da03065ea60ef2511a06f83c5fe309983eac3c36311da449109bd70e5c14e1"
+  ],
+  "posts": [
+    {
+      "video_id": "2285131685678765",
+      "mode": "soft_taps",
+      "hash": "80da03065ea60ef2511a06f83c5fe309983eac3c36311da449109bd70e5c14e1",
+      "source": "generated",
+      "posted_at": "2026-12-28T04:28:20.045896+00:00"
+    }
+  ]
 }
