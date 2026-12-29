@@ -2,10 +2,10 @@
 """
 Daily Oddly Satisfying ASMR Video Pipeline for Facebook Page
 -------------------------------------------------------------
-- 3 unique HD (1080p) clips concatenated into one 90-120 second video
-- Matching ASMR audio for the category
-- Hook text at start ("WAIT FOR THE END...") + outro ("FOLLOW US FOR MORE")
-- Runs 3x per day via GitHub Actions, never repeats the same clip
+- 3 unique HD clips concatenated into one 90-120 second video
+- Matching ASMR audio with fallback to general ambient if needed
+- Hook text at start + outro at end
+- Runs 3x per day via GitHub Actions, never repeats
 """
 import os
 import random
@@ -32,7 +32,6 @@ if not Path(FONT_PATH).exists():
 
 MAX_CLIPS = 8
 
-# Matched categories: Visual query + matching Audio query
 MATCHED_CATEGORIES = [
     {
         "name": "Rain on Window",
@@ -102,13 +101,17 @@ MATCHED_CATEGORIES = [
     {
         "name": "Dominoes Chain",
         "video_queries": ["domino falling", "domino effect", "domino chain"],
-        "audio_queries": ["dominoes falling sound", "domino chain reaction", "domino clicking"]
+        "audio_queries": ["domino", "clicking", "tapping wood"]
     },
     {
         "name": "Pottery Wheel",
         "video_queries": ["pottery wheel", "clay sculpting", "pottery molding"],
-        "audio_queries": ["pottery wheel sound", "clay molding sound", "wet clay sound"]
+        "audio_queries": ["pottery", "clay", "water drop"]
     }
+]
+
+FALLBACK_AUDIO_QUERIES = [
+    "relaxing ambient", "soft ASMR sound", "calming water", "gentle background", "white noise"
 ]
 
 
@@ -174,7 +177,6 @@ def probe_duration(path):
 
 
 def fetch_clips_for_category(cat, used_ids, target_total):
-    """Fetch several unique clips for the category until total duration is reached."""
     queries = list(cat["video_queries"])
     random.shuffle(queries)
 
@@ -212,8 +214,7 @@ def fetch_clips_for_category(cat, used_ids, target_total):
             print(f"[video] download failed for {v['id']}: {e}")
             continue
         d = probe_duration(out)
-        if d < 8:
-            print(f"[video] skip {v['id']} (too short: {d:.1f}s)")
+        if d < 6:
             continue
         need = target_total - total
         use = min(d, need) if need > 0 else d
@@ -226,11 +227,7 @@ def fetch_clips_for_category(cat, used_ids, target_total):
     return clips
 
 
-def fetch_audio_for_category(cat, used_ids):
-    """Fetch an audio track matching the category, scored by keyword relevance."""
-    queries = list(cat["audio_queries"])
-    random.shuffle(queries)
-
+def fetch_audio_for_queries(queries, used_ids):
     for q in queries:
         try:
             r = requests.get(
@@ -250,24 +247,12 @@ def fetch_audio_for_category(cat, used_ids):
             print(f"[audio] search '{q}' failed: {e}")
             continue
 
-        candidates = [x for x in results if x["id"] not in used_ids]
+        candidates = [x for x in results if x["id"] not in used_ids] or results
         if not candidates:
             continue
 
-        words = [w.lower() for w in q.split() if len(w) > 2]
-
-        def score(x):
-            text = (x.get("name", "") + " " + " ".join(x.get("tags", []))).lower()
-            return sum(1 for w in words if w in text)
-
-        scored = sorted(candidates, key=score, reverse=True)
-        top = [x for x in scored if score(x) >= max(1, len(words) - 1)] or scored[:5]
-        pick = random.choice(top)
-
-        preview = (
-            pick["previews"].get("preview-hq-mp3")
-            or pick["previews"].get("preview-lq-mp3")
-        )
+        pick = random.choice(candidates)
+        preview = pick["previews"].get("preview-hq-mp3") or pick["previews"].get("preview-lq-mp3")
         if not preview:
             continue
 
@@ -284,12 +269,20 @@ def fetch_audio_for_category(cat, used_ids):
             "name": pick.get("name", ""), "license": pick.get("license", ""),
             "username": pick.get("username", ""),
         }
+    return None
 
-    raise RuntimeError(f"Could not find audio for '{cat['name']}'")
+
+def fetch_audio_for_category(cat, used_ids):
+    queries = list(cat["audio_queries"]) + FALLBACK_AUDIO_QUERIES
+    audio = fetch_audio_for_queries(queries, used_ids)
+    if not audio:
+        audio = fetch_audio_for_queries(FALLBACK_AUDIO_QUERIES, [])
+    if not audio:
+        raise RuntimeError(f"Could not find any audio for category '{cat['name']}'")
+    return audio
 
 
 def build_video(clips, audio_path, out_path, total_duration):
-    """Concatenate clips, add fade + hook/outro text, mux the audio track."""
     fade = 1.5
     n = len(clips)
     inputs = []
@@ -303,7 +296,6 @@ def build_video(clips, audio_path, out_path, total_duration):
             f"pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[v{i}]"
         )
 
-    # audio is the last input; loop it if shorter than video
     inputs += ["-stream_loop", "-1", "-i", str(audio_path)]
 
     concat_in = "".join(f"[v{i}]" for i in range(n))
@@ -391,7 +383,7 @@ def main():
 
     title = f"Oddly Satisfying {cat_name} - {today.strftime('%d %b %Y')}"
     description = (
-        f"Oddly Satisfying {cat_name} with real matching ASMR sound ✨\n"
+        f"Oddly Satisfying {cat_name} with real ASMR sound ✨\n"
         f"Category: {cat_name}\n"
         f"Clips: {len(clips)} | Duration: {int(total_duration // 60)}m {int(total_duration % 60)}s\n\n"
         f"Watch till the end & follow for daily satisfying videos!\n\n"
@@ -407,7 +399,6 @@ def main():
         state["used_videos"].append(c["id"])
     state["used_audio"].append(audio["id"])
     state["used_categories"].append(cat_name)
-    # reset category cycle after all categories are used
     if len(set(state["used_categories"])) >= len(MATCHED_CATEGORIES):
         state["used_categories"] = [cat_name]
     state["last_run"] = now.isoformat()
