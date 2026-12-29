@@ -293,8 +293,8 @@ def build_video(clips, audio_path, out_path, total_duration):
         inputs += ["-i", str(c["path"])]
         parts.append(
             f"[{i}:v]trim=duration={c['dur']:.2f},setpts=PTS-STARTPTS,"
-            f"scale=1920:1080:force_original_aspect_ratio=decrease,"
-            f"pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[v{i}]"
+            f"scale=1280:720:force_original_aspect_ratio=decrease,"
+            f"pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[v{i}]"
         )
 
     inputs += ["-stream_loop", "-1", "-i", str(audio_path)]
