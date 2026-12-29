@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Daily Oddly Satisfying ASMR Video Pipeline for Facebook Page
+Daily Oddly Satisfying Video Pipeline for Facebook Page
 -------------------------------------------------------------
-- 3 unique HD clips concatenated into one 90-120 second video
-- Matching ASMR audio with fallback to general ambient if needed
+- 3 unique HD clips concatenated into 90-120 second video
+- Beautiful, calming & soothing background/ambient sounds
 - Hook text at start + outro at end
 - Runs 3x per day via GitHub Actions, never repeats
 """
@@ -32,86 +32,87 @@ if not Path(FONT_PATH).exists():
 
 MAX_CLIPS = 8
 
+# Visual categories + Beautiful / Soothing / Calming ambient audio queries
 MATCHED_CATEGORIES = [
     {
         "name": "Rain on Window",
         "video_queries": ["rain window", "rain glass", "rain outside window"],
-        "audio_queries": ["rain on window", "rain hitting glass", "soft rain window"]
+        "audio_queries": ["soft piano rain", "calming rain ambient", "lofi rain music", "peaceful rain melody"]
     },
     {
         "name": "Cozy Fireplace",
         "video_queries": ["fireplace", "fire crackling", "burning logs"],
-        "audio_queries": ["fireplace crackling", "wood burning fire", "campfire crackle"]
+        "audio_queries": ["cozy acoustic guitar", "warm ambient fireplace music", "relaxing guitar chord"]
     },
     {
         "name": "Ocean Waves",
         "video_queries": ["ocean waves", "sea shore waves", "beach waves"],
-        "audio_queries": ["ocean waves crashing", "sea waves ambience", "beach shore sound"]
+        "audio_queries": ["peaceful ocean ambient", "relaxing beach music", "meditation harp sea"]
     },
     {
         "name": "Soap Cutting",
         "video_queries": ["soap cutting", "soap carving", "slicing soap"],
-        "audio_queries": ["soap slicing sound", "cutting soap asmr", "soap crunch"]
+        "audio_queries": ["chill ambient synth", "soft relaxing pad", "dreamy background music"]
     },
     {
         "name": "Kinetic Sand",
         "video_queries": ["kinetic sand", "sand cutting", "sand squeezing"],
-        "audio_queries": ["sand crunching", "cutting sand asmr", "sand sound"]
+        "audio_queries": ["calming meditation music", "soft chime ambient", "relaxing bells"]
     },
     {
         "name": "Mechanical Keyboard",
         "video_queries": ["typing keyboard", "mechanical keyboard", "computer typing"],
-        "audio_queries": ["mechanical keyboard typing", "typing ASMR", "key clicks"]
+        "audio_queries": ["lofi chill beat", "study lofi ambient", "relaxing aesthetic music"]
     },
     {
         "name": "Forest Stream",
         "video_queries": ["stream water", "creek forest", "waterfall mist"],
-        "audio_queries": ["stream water flowing", "creek sound", "waterfall ambience"]
+        "audio_queries": ["peaceful forest flute", "nature meditation music", "ambient harp stream"]
     },
     {
         "name": "Wood Carving",
         "video_queries": ["wood carving", "lathe wood turning", "wood whittling"],
-        "audio_queries": ["wood carving sound", "wood shaving asmr", "lathe turning sound"]
+        "audio_queries": ["warm acoustic ambient", "gentle guitar melody", "peaceful folk background"]
     },
     {
         "name": "Bubble Wrap",
         "video_queries": ["popping bubbles", "bubble wrap", "bubbles popping"],
-        "audio_queries": ["bubble wrap popping", "popping sound asmr", "bubble pop"]
+        "audio_queries": ["uplifting soft ambient", "dreamy synth pad", "light bell chime"]
     },
     {
         "name": "Book Pages",
         "video_queries": ["reading book", "turning book pages", "writing paper"],
-        "audio_queries": ["page turning book", "paper rustling asmr", "writing on paper sound"]
+        "audio_queries": ["cozy coffee shop music", "soft piano melody", "study ambient music"]
     },
     {
         "name": "Slime Squish",
         "video_queries": ["slime texture", "stretching slime", "poking slime"],
-        "audio_queries": ["slime squishing", "slime poking sound", "squishy slime asmr"]
+        "audio_queries": ["fun quirky ambient", "light upbeat relaxing", "dreamy electronic pad"]
     },
     {
         "name": "Paint Mixing",
         "video_queries": ["paint mixing", "color mix palette", "fluid art mixing"],
-        "audio_queries": ["paint squishing sound", "fluid mixing sound", "paint palette scraping"]
+        "audio_queries": ["artistic ambient soundscape", "creative soft piano", "inspiring chill music"]
     },
     {
         "name": "Ice Cracking",
         "video_queries": ["ice melting", "ice cube water", "ice crack"],
-        "audio_queries": ["ice cracking sound", "ice clinking glass", "ice melting sound"]
+        "audio_queries": ["crystal bell ambient", "frozen ethereal pad", "glacier ambient sound"]
     },
     {
         "name": "Dominoes Chain",
         "video_queries": ["domino falling", "domino effect", "domino chain"],
-        "audio_queries": ["domino", "clicking", "tapping wood"]
+        "audio_queries": ["rhythmic ambient music", "pizzicato strings soft", "light marimba relaxing"]
     },
     {
         "name": "Pottery Wheel",
         "video_queries": ["pottery wheel", "clay sculpting", "pottery molding"],
-        "audio_queries": ["pottery", "clay", "water drop"]
+        "audio_queries": ["meditation singing bowl", "zen garden ambient", "relaxing oriental flute"]
     }
 ]
 
 FALLBACK_AUDIO_QUERIES = [
-    "relaxing ambient", "soft ASMR sound", "calming water", "gentle background", "white noise"
+    "beautiful relaxing ambient", "soft calming piano", "peaceful meditation music", "dreamy background sound"
 ]
 
 
@@ -234,7 +235,7 @@ def fetch_audio_for_queries(queries, used_ids):
                 "https://freesound.org/apiv2/search/text/",
                 params={
                     "query": q,
-                    "filter": "duration:[15 TO 300]",
+                    "filter": "duration:[20 TO 300]",
                     "fields": "id,name,previews,license,username,tags,duration",
                     "page_size": 20,
                     "token": FREESOUND_API_KEY,
@@ -383,13 +384,13 @@ def main():
 
     title = f"Oddly Satisfying {cat_name} - {today.strftime('%d %b %Y')}"
     description = (
-        f"Oddly Satisfying {cat_name} with real ASMR sound ✨\n"
+        f"Oddly Satisfying {cat_name} with relaxing ambient music ✨\n"
         f"Category: {cat_name}\n"
         f"Clips: {len(clips)} | Duration: {int(total_duration // 60)}m {int(total_duration % 60)}s\n\n"
         f"Watch till the end & follow for daily satisfying videos!\n\n"
-        f"#OddlySatisfying #{cat_name.replace(' ', '')} #ASMR #Satisfying #Relaxing "
-        f"#TriggerSounds #SatisfyingVideo #DailyASMR #Calm\n\n"
-        f"Audio: '{audio['name']}' by {audio['username']} ({audio['license']}) via Freesound.org"
+        f"#OddlySatisfying #{cat_name.replace(' ', '')} #Satisfying #Relaxing #AmbientMusic "
+        f"#Calm #SatisfyingVideo #DailyUpdate\n\n"
+        f"Music: '{audio['name']}' by {audio['username']} ({audio['license']}) via Freesound.org"
     )
 
     result = upload_to_facebook(out_path, title, description)
