@@ -345,19 +345,60 @@ def upload_to_facebook(video_path, title, description):
     if DRY_RUN:
         print("[upload] DRY_RUN=1 -> skipping Facebook upload")
         return {"id": "dry-run"}
-    url = f"https://graph.facebook.com/v19.0/{FB_PAGE_ID}/videos"
-    with open(video_path, "rb") as f:
-        files = {"source": (video_path.name, f, "video/mp4")}
-        data = {
-            "title": title,
-            "description": description,
-            "access_token": FB_PAGE_ACCESS_TOKEN,
-        }
-        r = requests.post(url, files=files, data=data, timeout=600)
+
+    token = FB_PAGE_ACCESS_TOKEN
+    base = f"https://graph.facebook.com/v19.0/{FB_PAGE_ID}/videos"
+    size = video_path.stat().st_size
+
+    # 1) Start upload session
+    r = requests.post(base, data={
+        "upload_phase": "start",
+        "file_size": size,
+        "access_token": token,
+    }, timeout=60)
     if not r.ok:
-        print("FB error:", r.status_code, r.text[:1000])
+        print("FB start error:", r.status_code, r.text[:500])
     r.raise_for_status()
-    return r.json()
+    j = r.json()
+    session = j["upload_session_id"]
+    video_id = j.get("video_id")
+    start = int(j.get("start_offset", 0))
+    end = int(j.get("end_offset", size))
+    print(f"[upload] session={session} size={size/1024/1024:.1f}MB")
+
+    # 2) Transfer chunks
+    with open(video_path, "rb") as f:
+        while start < end and start < size:
+            f.seek(start)
+            chunk = f.read(end - start)
+            rr = requests.post(base, data={
+                "upload_phase": "transfer",
+                "upload_session_id": session,
+                "start_offset": start,
+                "access_token": token,
+            }, files={
+                "video_file_chunk": ("chunk", chunk, "application/octet-stream")
+            }, timeout=600)
+            if not rr.ok:
+                print("FB chunk error:", rr.status_code, rr.text[:500])
+            rr.raise_for_status()
+            jj = rr.json()
+            start = int(jj.get("start_offset", size))
+            end = int(jj.get("end_offset", size))
+            print(f"[upload] sent up to {start/1024/1024:.1f}MB")
+
+    # 3) Finish
+    rf = requests.post(base, data={
+        "upload_phase": "finish",
+        "upload_session_id": session,
+        "title": title,
+        "description": description,
+        "access_token": token,
+    }, timeout=600)
+    if not rf.ok:
+        print("FB finish error:", rf.status_code, rf.text[:700])
+    rf.raise_for_status()
+    return rf.json()
 
 
 def main():
