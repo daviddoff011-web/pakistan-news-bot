@@ -325,7 +325,7 @@ def build_video(clips, audio_path, out_path, total_duration):
         "-filter_complex", filter_complex,
         "-map", "[outv]", "-map", "[outa]",
         "-t", f"{total_duration:.2f}",
-        "-c:v", "libx264", "-preset", "medium", "-crf", "23",
+        "-c:v", "libx264", "-preset", "medium", "-crf", "27",
         "-c:a", "aac", "-b:a", "128k", "-ar", "44100",
         "-movflags", "+faststart",
         str(out_path),
