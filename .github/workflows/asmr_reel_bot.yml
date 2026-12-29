@@ -2,7 +2,8 @@ name: Daily ASMR Upload
 
 on:
   schedule:
-    - cron: '0 6 * * *'
+    # Runs 3 times a day: 03:00 UTC (8 AM PKT), 09:00 UTC (2 PM PKT), 15:00 UTC (8 PM PKT)
+    - cron: '0 3,9,15 * * *'
   workflow_dispatch: {}
 
 permissions:
