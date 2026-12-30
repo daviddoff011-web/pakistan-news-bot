@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-29",
+  "date": "2026-12-30",
   "target_slots_pkt": [
     9,
     12,
@@ -7,9 +7,6 @@
     18,
     21
   ],
-  "posted_hours": [
-    0,
-    1
-  ],
-  "posted_count": 2
+  "posted_hours": [],
+  "posted_count": 0
 }
