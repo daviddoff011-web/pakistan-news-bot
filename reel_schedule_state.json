@@ -1,5 +1,5 @@
 {
-  "date": "2027-01-01",
+  "date": "2027-01-02",
   "target_slots_pkt": [
     9,
     12,
@@ -8,8 +8,7 @@
     21
   ],
   "posted_hours": [
-    3,
-    22
+    7
   ],
-  "posted_count": 2
+  "posted_count": 1
 }
